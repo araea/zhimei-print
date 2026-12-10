@@ -57,6 +57,7 @@ final class PaperStore {
                         + "，请授予「所有文件访问」或在文件管理器里先建好目录");
             }
             JSONObject state = load(root);
+            PaperIndex index = PaperIndex.read(root);
             JSONObject files = state.optJSONObject("files");
             if (files == null) {
                 files = new JSONObject();
@@ -82,7 +83,8 @@ final class PaperStore {
                             if (!isPdf(file) || file.isHidden()) {
                                 continue;
                             }
-                            Paper paper = Paper.from(file, month.getName());
+                            Paper paper = Paper.from(file, month.getName(),
+                                    index.get(file.getName()));
                             String key = paper.name;
                             seen.add(key);
                             JSONObject entry = files.optJSONObject(key);
@@ -121,7 +123,7 @@ final class PaperStore {
                             }
                         }
                     } else if (isPdf(month)) {
-                        Paper paper = Paper.from(month, "根目录");
+                        Paper paper = Paper.from(month, "根目录", index.get(month.getName()));
                         // 根目录下的 PDF 也纳入扫描；正常不会出现，但手工放进去时不应消失。
                         JSONObject entry = files.optJSONObject(paper.name);
                         boolean current = entry != null
@@ -157,12 +159,17 @@ final class PaperStore {
                 }
             }
             prune(files, seen, now);
-            unprinted.sort(Comparator.comparingLong((Paper paper) -> paper.mtime));
-            printed.sort((left, right) -> Long.compare(right.mtime, left.mtime));
+            // 按真实出单时间排；旧文件没有索引时才退回 mtime。打印顺序与现场序号一致。
+            unprinted.sort(Comparator
+                    .comparingLong(Paper::sortTime)
+                    .thenComparing(paper -> paper.name));
+            printed.sort((left, right) -> Long.compare(
+                    right.printedAt > 0 ? right.printedAt : right.mtime,
+                    left.printedAt > 0 ? left.printedAt : left.mtime));
             if (dirty) {
                 save(root, state);
             }
-            return new Snapshot(unprinted, printed, root, state);
+            return new Snapshot(unprinted, printed, root, state, index);
         }
     }
 
@@ -269,8 +276,8 @@ final class PaperStore {
     private static JSONObject entryFor(Paper paper, long now) {
         JSONObject entry = new JSONObject();
         try {
-            entry.put("order", paper.order);
-            entry.put("kind", paper.kind);
+            entry.put("order", paper.order());
+            entry.put("kind", paper.label);
             entry.put("mtime", paper.mtime);
             entry.put("size", paper.size);
             entry.put("printed_at", 0);
@@ -385,12 +392,15 @@ final class PaperStore {
         final List<Paper> printed;
         final File root;
         final JSONObject state;
+        final PaperIndex index;
 
-        Snapshot(List<Paper> unprinted, List<Paper> printed, File root, JSONObject state) {
+        Snapshot(List<Paper> unprinted, List<Paper> printed, File root, JSONObject state,
+                 PaperIndex index) {
             this.unprinted = unprinted;
             this.printed = printed;
             this.root = root;
             this.state = state;
+            this.index = index;
         }
     }
 }

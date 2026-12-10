@@ -1,30 +1,62 @@
 package com.zhimei.print;
 
+import org.json.JSONObject;
+
 import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+import java.util.TimeZone;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** 一份纸单在磁盘上的事实，以及当前这份文件对应的打印状态。 */
+/**
+ * 一份纸单的身份：文件事实 + 从文件名/知微索引还原出来的业务事实。
+ *
+ * <p>文件名优先用站点规范名（供应商-部位-第N序-看板-出库单），索引
+ * {@code .zhimei-paper-index.json} 再补上出单时间与一句话摘要。索引缺失或损坏时
+ * 只从文件名回退：宁可少一行说明，也不能把纸单认错。</p>
+ */
 final class Paper {
-    private static final Pattern NAME =
-            Pattern.compile("^(出库单|配送单|纸单)-(.+)-(\\d{8})\\.pdf$", Pattern.CASE_INSENSITIVE);
-    private static final SimpleDateFormat DAY =
-            new SimpleDateFormat("yyyy-MM-dd", Locale.CHINA);
-    private static final SimpleDateFormat CLOCK =
-            new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA);
+    /** 站点 3.7 起的排序单文件名。 */
+    private static final Pattern SITE_BOARD = Pattern.compile(
+            "^(.+)-第(\\d+)序-看板([A-Za-z0-9]+)-出库单([A-Za-z0-9]+)(?:-\\d+)?\\.pdf$",
+            Pattern.CASE_INSENSITIVE);
+    /** 看板件配送单：物产-看板件配送单-物料-看板[-行号].pdf。 */
+    private static final Pattern SITE_DELIVERY = Pattern.compile(
+            "^(.+?)-看板件配送单-(.*?)-(RLN[A-Za-z0-9]+)(?:-\\d+)?\\.pdf$",
+            Pattern.CASE_INSENSITIVE);
+    /** 1.1.0 的旧名字：出库单-<看板>-YYYYMMDD.pdf。 */
+    private static final Pattern LEGACY = Pattern.compile(
+            "^(出库单|配送单|纸单)-(.+?)-(\\d{8})\\.pdf$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SEQ = Pattern.compile("第\\s*(\\d+)\\s*序");
+    private static final Pattern BOARD = Pattern.compile("RLN[A-Za-z0-9]+", Pattern.CASE_INSENSITIVE);
+    private static final Pattern OUTBOUND = Pattern.compile("PDO[A-Za-z0-9]+", Pattern.CASE_INSENSITIVE);
+    private static final TimeZone BEIJING = TimeZone.getTimeZone("Asia/Shanghai");
+    private static final SimpleDateFormat CLOCK = format("HH:mm");
+    private static final SimpleDateFormat MONTH_DAY = format("MM-dd");
+    private static final SimpleDateFormat FULL = format("MM-dd HH:mm");
+    private static final SimpleDateFormat TODAY = format("yyyyMMdd");
 
     final File file;
     final String name;
     final String month;
+    final String path;
+    /** `board` / `delivery` / `""`（认不出时按普通纸单显示）。 */
     final String kind;
-    final String order;
-    final String day;
+    final String label;
+    final String supplier;
+    final String part;
+    /** 第几序；0 表示不认识（配送单或旧名字）。 */
+    final int seq;
+    final String board;
+    final String outbound;
+    final String direction;
+    final String summary;
+    /** 出单时间（Unix 秒）；0 表示只有文件时间。 */
+    final long created;
     final long mtime;
     final long size;
-    final long mtimeForLabel;
 
     boolean printed;
     String source = "";
@@ -32,52 +64,268 @@ final class Paper {
     boolean manualUnprinted;
     long pinnedUntil;
 
-    private Paper(File file, String month, String kind, String order, String day,
-                  long mtime, long size) {
+    private Paper(File file, String month, String kind, String supplier, String part, int seq,
+                  String board, String outbound, String direction, String summary, long created) {
         this.file = file;
         this.name = file.getName();
         this.month = month;
+        this.path = month + "/" + this.name;
         this.kind = kind;
-        this.order = order;
-        this.day = day;
-        this.mtime = mtime;
-        this.size = size;
-        this.mtimeForLabel = mtime;
+        this.label = "delivery".equals(kind) ? "配送单"
+                : "board".equals(kind) ? "排序单" : "纸单";
+        this.supplier = clean(supplier);
+        this.part = clean(part);
+        this.seq = seq;
+        this.board = clean(board);
+        this.outbound = clean(outbound);
+        this.direction = clean(direction);
+        this.summary = clean(summary);
+        this.created = created;
+        this.mtime = file.lastModified();
+        this.size = file.length();
     }
 
-    static Paper from(File file, String month) {
-        long mtime = file.lastModified();
-        long size = file.length();
-        Matcher matcher = NAME.matcher(file.getName());
-        String kind;
-        String order;
-        String day;
-        if (matcher.matches()) {
-            kind = matcher.group(1);
-            order = matcher.group(2);
-            day = matcher.group(3);
+    /**
+     * 扫描时构造。`meta` 是知微写的索引条目，可能为 null。
+     * 索引只覆盖纸单事实，打印状态仍只来自共享状态文件。
+     */
+    static Paper from(File file, String month, JSONObject meta) {
+        String name = file.getName();
+        String stem = name.toLowerCase(Locale.ROOT).endsWith(".pdf")
+                ? name.substring(0, name.length() - 4) : name;
+        String kind = "";
+        String supplier = "";
+        String part = "";
+        int seq = 0;
+        String board = "";
+        String outbound = "";
+        String direction = "";
+        String summary = "";
+        long created = 0;
+
+        Matcher boardMatcher = SITE_BOARD.matcher(name);
+        Matcher deliveryMatcher = SITE_DELIVERY.matcher(name);
+        if (boardMatcher.matches()) {
+            kind = "board";
+            String[] head = splitSupplier(boardMatcher.group(1));
+            supplier = head[0];
+            part = head[1];
+            seq = parseInt(boardMatcher.group(2));
+            board = boardMatcher.group(3);
+            outbound = boardMatcher.group(4);
+        } else if (deliveryMatcher.matches()) {
+            kind = "delivery";
+            String[] head = splitSupplier(deliveryMatcher.group(1));
+            supplier = head[0];
+            part = deliveryMatcher.group(2).trim();
+            board = deliveryMatcher.group(3);
         } else {
-            String stem = file.getName();
-            if (stem.toLowerCase(Locale.ROOT).endsWith(".pdf")) {
-                stem = stem.substring(0, stem.length() - 4);
+            Matcher legacy = LEGACY.matcher(name);
+            if (legacy.matches()) {
+                kind = "配送单".equals(legacy.group(1)) ? "delivery" : "board";
+                String order = legacy.group(2);
+                Matcher boardHit = BOARD.matcher(order);
+                if (boardHit.find()) {
+                    board = boardHit.group();
+                }
+                Matcher outboundHit = OUTBOUND.matcher(order);
+                if (outboundHit.find()) {
+                    outbound = outboundHit.group();
+                }
+            } else if (stem.contains("配送单")) {
+                kind = "delivery";
+            } else if (stem.startsWith("出库单") || stem.startsWith("纸单")) {
+                kind = "board";
             }
-            kind = stem.startsWith("配送单") ? "配送单"
-                    : stem.startsWith("纸单") ? "纸单" : "出库单";
-            order = stem;
-            day = new SimpleDateFormat("yyyyMMdd", Locale.CHINA).format(new Date(mtime));
+            if (board.isEmpty()) {
+                Matcher hit = BOARD.matcher(stem);
+                if (hit.find()) {
+                    board = hit.group();
+                }
+            }
+            if (outbound.isEmpty()) {
+                Matcher hit = OUTBOUND.matcher(stem);
+                if (hit.find()) {
+                    outbound = hit.group();
+                }
+            }
+            Matcher seqHit = SEQ.matcher(stem);
+            if (seqHit.find()) {
+                seq = parseInt(seqHit.group(1));
+            }
         }
-        return new Paper(file, month, kind, order, day, mtime, size);
+
+        if (meta != null) {
+            // 索引是站点结构化字段的投影，优先于文件名猜测；空值不覆盖已有结果。
+            kind = first(meta.optString("kind", ""), kind);
+            supplier = first(meta.optString("supplier", ""), supplier);
+            part = first(meta.optString("part", ""), part);
+            int indexedSeq = meta.optInt("seq", 0);
+            if (indexedSeq > 0) {
+                seq = indexedSeq;
+            }
+            board = first(meta.optString("board", ""), board);
+            outbound = first(meta.optString("outbound", ""), outbound);
+            direction = meta.optString("direction", "");
+            summary = meta.optString("summary", "");
+            created = meta.optLong("created", 0);
+        }
+        if ("delivery".equals(kind)) {
+            seq = 0;
+        }
+        return new Paper(file, month, kind, supplier, part, seq, board, outbound,
+                direction, summary, created);
     }
 
-    String dayLabel() {
-        if (day != null && day.matches("\\d{8}")) {
-            return day.substring(0, 4) + "-" + day.substring(4, 6) + "-" + day.substring(6);
+    /** `美辰-雾灯` → 供应商 `美辰`、部位 `雾灯`；供应商名里不带 `-`。 */
+    private static String[] splitSupplier(String prefix) {
+        String text = prefix == null ? "" : prefix.trim();
+        int dash = text.indexOf('-');
+        if (dash <= 0) {
+            return new String[]{text, ""};
         }
-        return DAY.format(new Date(mtime));
+        return new String[]{text.substring(0, dash), text.substring(dash + 1)};
     }
 
+    private static String first(String value, String fallback) {
+        String text = clean(value);
+        return text.isEmpty() ? fallback : text;
+    }
+
+    private static String clean(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    private static int parseInt(String value) {
+        try {
+            return Integer.parseInt(value);
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    private static SimpleDateFormat format(String pattern) {
+        SimpleDateFormat format = new SimpleDateFormat(pattern, Locale.CHINA);
+        format.setTimeZone(BEIJING);
+        return format;
+    }
+
+    private static Date at(long millis) {
+        return new Date(millis);
+    }
+
+    boolean isDelivery() {
+        return "delivery".equals(kind);
+    }
+
+    /** 打印状态、队列提示里用的短标题。 */
+    String title() {
+        if (isDelivery()) {
+            return supplier.isEmpty() ? "看板件配送单" : supplier + " · 看板件配送单";
+        }
+        if (seq > 0 && !supplier.isEmpty() && !part.isEmpty()) {
+            return "第 " + seq + " 序 · " + supplier + " · " + part;
+        }
+        if (seq > 0 && !part.isEmpty()) {
+            return "第 " + seq + " 序 · " + part;
+        }
+        if (!board.isEmpty()) {
+            return label + " · " + board;
+        }
+        return label + " · " + order();
+    }
+
+    /** 底栏一行放得下的短称呼：第 12 序 美辰雾灯 / 物产 配送单。 */
+    String queueLabel() {
+        if (isDelivery()) {
+            return (supplier.isEmpty() ? "物产" : supplier) + " " + label;
+        }
+        if (seq > 0) {
+            StringBuilder text = new StringBuilder("第").append(seq).append("序");
+            if (!supplier.isEmpty()) {
+                text.append(" ").append(supplier);
+            }
+            if (!part.isEmpty()) {
+                text.append(part);
+            }
+            return text.toString();
+        }
+        return shortTitle();
+    }
+
+    /** 一句话里带上最关键的两项，用于进度与 toast。 */
+    String shortTitle() {
+        String title = title();
+        if (!board.isEmpty() && !title.contains(board)) {
+            return title + " · " + board;
+        }
+        return title;
+    }
+
+    String order() {
+        if (!board.isEmpty()) {
+            return board;
+        }
+        if (!outbound.isEmpty()) {
+            return outbound;
+        }
+        String stem = name.toLowerCase(Locale.ROOT).endsWith(".pdf")
+                ? name.substring(0, name.length() - 4) : name;
+        return stem;
+    }
+
+    String outboundLine() {
+        if (outbound.isEmpty()) {
+            return "";
+        }
+        return isDelivery() ? "关联出库单 " + outbound : "出库单 " + outbound;
+    }
+
+    /** 列表第二行：看板 + 部位方向（如果有）。 */
+    String identityLine() {
+        StringBuilder text = new StringBuilder();
+        if (!board.isEmpty()) {
+            text.append("看板 ").append(board);
+        }
+        if (!direction.isEmpty()) {
+            if (text.length() > 0) {
+                text.append(" · ");
+            }
+            text.append("方向 ").append(direction);
+        }
+        if (text.length() == 0 && !outbound.isEmpty()) {
+            text.append("出库单 ").append(outbound);
+        }
+        return text.toString();
+    }
+
+    String summaryLine() {
+        return summary;
+    }
+
+    long sortTime() {
+        return created > 0 ? created * 1000L : mtime;
+    }
+
+    String fullTimeLabel() {
+        long when = created > 0 ? created * 1000L : mtime;
+        return FULL.format(at(when));
+    }
+
+    /** 列表右侧：今天只给时分，旧单给月日。 */
     String timeLabel() {
-        return CLOCK.format(new Date(mtimeForLabel));
+        long when = created > 0 ? created * 1000L : mtime;
+        String day = TODAY.format(at(when));
+        return day.equals(TODAY.format(new Date())) ? CLOCK.format(at(when))
+                : MONTH_DAY.format(at(when));
+    }
+
+    String createdLabel() {
+        return (created > 0 ? "出单 " : "落盘 ") + fullTimeLabel();
+    }
+
+    String printedLabel() {
+        return printedAt > 0 ? FULL.format(at(printedAt)) : "";
     }
 
     String sizeLabel() {
@@ -94,18 +342,23 @@ final class Paper {
         return printed ? "已打印" : "未打印";
     }
 
-    String title() {
-        return kind + " · " + order;
-    }
-
-    String subtitle() {
-        return "出单 " + dayLabel() + " · 落盘 " + timeLabel() + " · " + sizeLabel();
-    }
-
     String spoken() {
-        String state = printed ? "已打印" : "未打印";
-        String when = printedAt > 0 ? "，打印于 " + CLOCK.format(new Date(printedAt)) : "";
-        return title() + "，" + dayLabel() + "，" + state + when;
+        StringBuilder text = new StringBuilder(title());
+        if (!board.isEmpty() && !text.toString().contains(board)) {
+            text.append("，看板 ").append(board);
+        }
+        if (!outbound.isEmpty()) {
+            text.append("，").append(isDelivery() ? "关联出库单 " : "出库单 ").append(outbound);
+        }
+        if (!summary.isEmpty()) {
+            text.append("，").append(summary);
+        }
+        text.append("，").append(createdLabel());
+        text.append("，").append(printed ? "已打印" : "未打印");
+        if (printedAt > 0) {
+            text.append("于 ").append(printedLabel());
+        }
+        return text.toString();
     }
 
     boolean sameVersion(long mtime, long size) {

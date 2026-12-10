@@ -5,10 +5,12 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -27,7 +29,6 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.AbsListView;
 import android.widget.BaseAdapter;
-import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -43,9 +44,11 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -71,6 +74,8 @@ public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Set<String> selected = new HashSet<>();
+    /** 未打印列表里的选择顺序 → 打印序号。 */
+    private final Map<String, Integer> selectionOrder = new HashMap<>();
     private final SimpleDateFormat clock =
             new SimpleDateFormat("HH:mm", Locale.CHINA);
 
@@ -453,6 +458,9 @@ public final class MainActivity extends Activity {
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
         selection = ui.text("未选择", 12, ui.onSurfaceVariant, false);
+        selection.setMaxLines(1);
+        selection.setEllipsize(TextUtils.TruncateAt.END);
+        selection.setOnClickListener(view -> showQueueSheet());
         selectAll = ui.textButton("全选未打印");
         selectAll.setPadding(0, 0, 0, 0);
         selectAll.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -469,7 +477,13 @@ public final class MainActivity extends Activity {
 
         print = ui.button("打印", true);
         print.setMinWidth(ui.dp(118));
-        print.setOnClickListener(view -> printSelected());
+        print.setOnClickListener(view -> {
+            if (queue != null) {
+                confirmStopQueue();
+            } else {
+                printSelected();
+            }
+        });
         bar.addView(print);
 
         // 外层需要作为 bottom 字段；这里返回 outer 的引用通过包装类型解决。
@@ -620,9 +634,24 @@ public final class MainActivity extends Activity {
 
         heroCount.setText(String.valueOf(unprintedCount));
         if (unprintedCount > 0) {
+            int boards = 0;
+            int deliveries = 0;
+            for (Paper paper : snapshot.unprinted) {
+                if (paper.isDelivery()) {
+                    deliveries++;
+                } else {
+                    boards++;
+                }
+            }
+            StringBuilder hint = new StringBuilder("最早 ")
+                    .append(snapshot.unprinted.get(0).timeLabel())
+                    .append(" · 排序单 ").append(boards);
+            if (deliveries > 0) {
+                hint.append(" · 配送单 ").append(deliveries);
+            }
+            hint.append(" · 按出单顺序");
             heroLabel.setText("待打印");
-            heroHint.setText(snapshot.unprinted.get(0).timeLabel()
-                    + " 最早 · 按出单顺序逐份进入预览");
+            heroHint.setText(hint.toString());
             heroButton.setEnabled(true);
             heroButton.setAlpha(1f);
             heroButton.setText("全部打印");
@@ -738,19 +767,151 @@ public final class MainActivity extends Activity {
 
     private void updateSelection() {
         int count = selected.size();
-        selection.setText(count == 0 ? "未选择" : "已选 " + count + " 份");
-        boolean enabled = count > 0 && queue == null;
-        print.setEnabled(enabled);
-        print.setAlpha(enabled ? 1f : 0.38f);
-        print.setText(count > 1 ? "打印 " + count + " 份" : "打印");
+        selectionOrder.clear();
+        if (snapshot != null) {
+            int order = 1;
+            for (Paper paper : snapshot.unprinted) {
+                if (selected.contains(paper.name)) {
+                    selectionOrder.put(paper.name, order++);
+                }
+            }
+        }
+        boolean printing = queue != null;
+        boolean enabled = count > 0 && !printing;
+        if (printing) {
+            Paper currentPaper = current;
+            selection.setText(currentPaper == null ? "正在打印…"
+                    : "正在打印 " + (queueIndex + 1) + "/" + queue.size()
+                    + " · " + currentPaper.title());
+            selection.setClickable(false);
+            selection.setFocusable(false);
+            selection.setContentDescription("正在打印，第 "
+                    + (queueIndex + 1) + " 份，共 " + queue.size() + " 份");
+            print.setEnabled(true);
+            print.setAlpha(1f);
+            print.setText("结束打印");
+        } else {
+            if (count == 0) {
+                selection.setText("未选择");
+                selection.setClickable(false);
+                selection.setFocusable(false);
+                selection.setContentDescription("未选择纸单");
+            } else {
+                Paper first = null;
+                if (snapshot != null) {
+                    for (Paper paper : snapshot.unprinted) {
+                        if (selected.contains(paper.name)) {
+                            first = paper;
+                            break;
+                        }
+                    }
+                }
+                selection.setText("已选 " + count + " 份"
+                        + (first == null ? "" : " · 第 1 份 " + first.queueLabel()) + " ›");
+                selection.setClickable(true);
+                selection.setFocusable(true);
+                selection.setContentDescription("查看打印顺序，已选 " + count + " 份");
+            }
+            print.setEnabled(enabled);
+            print.setAlpha(enabled ? 1f : 0.38f);
+            print.setText(count > 1 ? "打印 " + count + " 份" : "打印");
+        }
         if (markSelected != null) {
             markSelected.setEnabled(enabled);
             markSelected.setAlpha(enabled ? 1f : 0.38f);
-            markSelected.setVisibility(tab == TAB_UNPRINTED ? View.VISIBLE : View.GONE);
+            markSelected.setVisibility(tab == TAB_UNPRINTED && !printing
+                    ? View.VISIBLE : View.GONE);
         }
         selectAll.setVisibility(tab == TAB_UNPRINTED && snapshot != null
-                && !snapshot.unprinted.isEmpty() ? View.VISIBLE : View.GONE);
+                && !snapshot.unprinted.isEmpty() && !printing ? View.VISIBLE : View.GONE);
         selectAll.setText(allSelected() ? "取消全选" : "全选未打印");
+    }
+
+    /** 打印顺序：把「已选第 1 份是谁」摊开，选定之前就能一眼核对。 */
+    private void showQueueSheet() {
+        if (queue != null || snapshot == null) {
+            return;
+        }
+        List<Paper> chosen = new ArrayList<>();
+        for (Paper paper : snapshot.unprinted) {
+            if (selected.contains(paper.name)) {
+                chosen.add(paper);
+            }
+        }
+        if (chosen.isEmpty()) {
+            toast("先选要打印的纸单");
+            return;
+        }
+        ScrollView scroll = new MaxScrollView(this,
+                Math.min(ui.dp(460), getResources().getDisplayMetrics().heightPixels / 2));
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(ui.dp(22), ui.dp(4), ui.dp(22), ui.dp(10));
+        body.setLayoutParams(new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        scroll.addView(body);
+        TextView hint = ui.text("按出单时间从早到晚，一份一份进入华为预览。"
+                + "中途核对不上会停住，不会悄悄跳过。", 13, ui.onSurfaceVariant, false);
+        hint.setPadding(0, 0, 0, ui.dp(8));
+        body.addView(hint);
+        for (int index = 0; index < chosen.size(); index++) {
+            body.addView(queueRow(index + 1, chosen.get(index)));
+        }
+        Sheet sheet = sheet("打印顺序 · " + chosen.size() + " 份", scroll);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.VERTICAL);
+        TextView start = ui.button("开始打印 " + chosen.size() + " 份", true);
+        start.setOnClickListener(view -> {
+            sheet.dismiss();
+            printSelected();
+        });
+        TextView close = ui.textButton("关闭");
+        close.setOnClickListener(view -> sheet.dismiss());
+        actions.addView(start);
+        actions.addView(close);
+        sheet.actions.addView(actions);
+        sheet.show();
+    }
+
+    private View queueRow(int order, Paper paper) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.TOP);
+        row.setPadding(0, ui.dp(9), 0, ui.dp(9));
+        TextView number = ui.text(String.valueOf(order), 13, ui.onPrimary, true);
+        number.setGravity(Gravity.CENTER);
+        number.setBackground(ui.rounded(ui.primary, 14));
+        row.addView(number, new LinearLayout.LayoutParams(ui.dp(28), ui.dp(28)));
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(ui.dp(12), 0, 0, 0);
+        TextView title = ui.text(paper.title(), 15, ui.onSurface, true);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        column.addView(title);
+        String identity = paper.identityLine();
+        if (!identity.isEmpty()) {
+            TextView meta = ui.text(identity, 12, ui.onSurfaceVariant, false);
+            meta.setPadding(0, ui.dp(2), 0, 0);
+            column.addView(meta);
+        }
+        if (!paper.outboundLine().isEmpty()) {
+            TextView linked = ui.text(paper.outboundLine(), 11, ui.onSurfaceVariant, false);
+            linked.setPadding(0, ui.dp(2), 0, 0);
+            linked.setTypeface(Typeface.create("monospace", Typeface.NORMAL));
+            column.addView(linked);
+        }
+        if (!paper.summaryLine().isEmpty()) {
+            TextView summary = ui.text(paper.summaryLine(), 11, ui.onSurfaceVariant, false);
+            summary.setPadding(0, ui.dp(2), 0, 0);
+            summary.setMaxLines(2);
+            summary.setEllipsize(TextUtils.TruncateAt.END);
+            column.addView(summary);
+        }
+        row.addView(column, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.setContentDescription("第 " + order + " 份，" + paper.spoken());
+        return row;
     }
 
     private boolean allSelected() {
@@ -826,7 +987,19 @@ public final class MainActivity extends Activity {
         sheet.show();
     }
 
+    /** 打印队列进行中时，列表里的选择与详情动作先让位，避免悄悄重排下一批。 */
+    private boolean blockedByQueue() {
+        if (queue == null) {
+            return false;
+        }
+        toast("正在打印，请先结束本次队列");
+        return true;
+    }
+
     private void printAllUnprinted() {
+        if (blockedByQueue()) {
+            return;
+        }
         if (snapshot == null || snapshot.unprinted.isEmpty()) {
             scan(true);
             return;
@@ -837,7 +1010,8 @@ public final class MainActivity extends Activity {
         }
         adapter.notifyDataSetChanged();
         updateSelection();
-        printSelected();
+        // 全部打印是一次出很多张纸的动作：先把顺序摊开核对，再开始。
+        showQueueSheet();
     }
 
     private void printSelected() {
@@ -1020,7 +1194,7 @@ public final class MainActivity extends Activity {
     private void showUnconfirmed(String reason) {
         if (queue != null && current != null) {
             status.setText(String.format(Locale.CHINA, "未确认 · 第 %d/%d 份 · %s",
-                    queueIndex + 1, queue.size(), current.order));
+                    queueIndex + 1, queue.size(), current.shortTitle()));
         }
         refreshList();
         LinearLayout body = new LinearLayout(this);
@@ -1029,6 +1203,12 @@ public final class MainActivity extends Activity {
 
         TextView message = ui.text("没有核对到出纸记录", 20, ui.onSurface, true);
         body.addView(message);
+        Paper pending = current;
+        if (pending != null) {
+            TextView who = ui.text(pending.shortTitle(), 15, ui.onSurface, true);
+            who.setPadding(0, ui.dp(8), 0, 0);
+            body.addView(who);
+        }
         TextView detail = ui.text(reason + "\n\n这份仍保持未打印。可以再等一会儿重新核对，"
                 + "或手动标记；继续下一份不会改变它的状态。", 14, ui.onSurfaceVariant, false);
         detail.setPadding(0, ui.dp(10), 0, 0);
@@ -1141,6 +1321,7 @@ public final class MainActivity extends Activity {
         if (title != null) {
             toast(detail == null ? title : title + "：" + detail);
         }
+        updateSelection();
         scan(true);
     }
 
@@ -1159,6 +1340,7 @@ public final class MainActivity extends Activity {
         if (message != null) {
             toast(message);
         }
+        updateSelection();
         scan(true);
     }
 
@@ -1177,7 +1359,9 @@ public final class MainActivity extends Activity {
         if (!exists) {
             snapshot.printed.add(paper);
         }
-        snapshot.printed.sort((left, right) -> Long.compare(right.mtime, left.mtime));
+        snapshot.printed.sort((left, right) -> Long.compare(
+                right.printedAt > 0 ? right.printedAt : right.mtime,
+                left.printedAt > 0 ? left.printedAt : left.mtime));
         updateHeader();
         refreshList();
     }
@@ -1187,23 +1371,21 @@ public final class MainActivity extends Activity {
             return;
         }
         status.setText(String.format(Locale.CHINA, "第 %d/%d 份 · %s · 等待华为预览返回",
-                queueIndex + 1, queue.size(), current.order));
+                queueIndex + 1, queue.size(), current.shortTitle()));
+        updateSelection();
     }
 
     // ------------------------------------------------------------------ 设置与纸单动作
 
     private void showSettings() {
-        ScrollView scroll = new ScrollView(this);
+        ScrollView scroll = new MaxScrollView(this,
+                Math.min(ui.dp(430), getResources().getDisplayMetrics().heightPixels / 2));
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(ui.dp(22), ui.dp(4), ui.dp(22), ui.dp(10));
         body.setLayoutParams(new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         scroll.addView(body);
-        scroll.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Math.min(ui.dp(430),
-                        getResources().getDisplayMetrics().heightPixels / 2)));
 
         addSetting(body, "纸单目录", PaperStore.root().getAbsolutePath(),
                 "文件访问", PaperStore.storageAllowed(this) ? "已授予" : "未授予",
@@ -1215,6 +1397,20 @@ public final class MainActivity extends Activity {
                         ? (records == null ? "尚未读取" : "最近读取 " + records.size() + " 条")
                         : recordError,
                 "版本", versionName(), null, null);
+        if (snapshot != null) {
+            String indexValue;
+            if (snapshot.index.error != null) {
+                indexValue = snapshot.index.error;
+            } else if (snapshot.index.updatedAt <= 0) {
+                indexValue = "还没有索引；只按文件名认单";
+            } else {
+                indexValue = "已收录 " + snapshot.index.size() + " 份 · 更新于 "
+                        + new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
+                        .format(new Date(snapshot.index.updatedAt));
+            }
+            addSetting(body, "纸单索引", indexValue,
+                    "索引内容", "供应商 · 部位 · 第几序 · 看板 · 出库单 · 出单时间", null, null);
+        }
         TextView policy = ui.text("清理策略", 12, ui.onSurfaceVariant, true);
         policy.setPadding(0, ui.dp(18), 0, ui.dp(6));
         body.addView(policy);
@@ -1266,22 +1462,123 @@ public final class MainActivity extends Activity {
     }
 
     private void showPaperSheet(Paper paper) {
+        ScrollView scroll = new MaxScrollView(this,
+                Math.min(ui.dp(560), (int) (getResources().getDisplayMetrics().heightPixels * 0.68f)));
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(ui.dp(22), ui.dp(4), ui.dp(22), ui.dp(8));
-        body.addView(ui.label(paper.kind.toUpperCase(Locale.ROOT)));
-        body.addView(ui.text(paper.order, 22, ui.onSurface, true));
-        TextView detail = ui.text(paper.subtitle() + "\n" + paper.statusLabel()
-                + (paper.printedAt > 0 ? " · " + clock.format(new Date(paper.printedAt)) : ""),
-                14, ui.onSurfaceVariant, false);
-        detail.setPadding(0, ui.dp(8), 0, 0);
-        body.addView(detail);
-        Sheet sheet = sheet("纸单", body);
+        body.setLayoutParams(new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        scroll.addView(body);
+
+        LinearLayout badges = new LinearLayout(this);
+        badges.setOrientation(LinearLayout.HORIZONTAL);
+        badges.addView(ui.badge(paper.label,
+                paper.isDelivery() ? ui.tertiaryContainer : ui.secondaryContainer,
+                paper.isDelivery() ? ui.onTertiaryContainer : ui.onSecondaryContainer));
+        if (!paper.direction.isEmpty()) {
+            TextView direction = ui.badge("方向 " + paper.direction,
+                    ui.surfaceContainer, ui.onSurfaceVariant);
+            direction.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.setMargins(ui.dp(6), 0, 0, 0);
+            badges.addView(direction, params);
+        }
+        if (paper.printed) {
+            TextView status = ui.badge(paper.printedAt > 0
+                            ? "已打印 " + paper.printedLabel() : "已打印",
+                    ui.successContainer, ui.onSuccessContainer);
+            status.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.setMargins(ui.dp(6), 0, 0, 0);
+            badges.addView(status, params);
+        }
+        body.addView(badges);
+
+        TextView title = ui.text(paper.title(), 24, ui.onSurface, true);
+        title.setPadding(0, ui.dp(10), 0, 0);
+        if (Build.VERSION.SDK_INT >= 28) {
+            title.setAccessibilityHeading(true);
+        }
+        body.addView(title);
+
+        if (!paper.board.isEmpty()) {
+            addIdentity(body, "看板 · 点按复制", paper.board, 22);
+        }
+        if (!paper.outbound.isEmpty()) {
+            addIdentity(body, paper.isDelivery() ? "关联出库单" : "出库单 · 点按复制",
+                    paper.outbound, 15);
+        }
+
+        if (!paper.summary.isEmpty()) {
+            TextView summary = ui.text(paper.summary, 13, ui.onSecondaryContainer, false);
+            summary.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9));
+            summary.setBackground(ui.rounded(ui.secondaryContainer, M3.RADIUS_M));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.setMargins(0, ui.dp(12), 0, 0);
+            body.addView(summary, params);
+        }
+
+        LinearLayout firstRow = ui.row();
+        firstRow.setPadding(0, ui.dp(12), 0, 0);
+        firstRow.addView(factCell(paper.created > 0 ? "出单" : "落盘", paper.fullTimeLabel()),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        firstRow.addView(factCell("文件", paper.sizeLabel()),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        body.addView(firstRow);
+        LinearLayout secondRow = ui.row();
+        secondRow.setPadding(0, ui.dp(10), 0, 0);
+        secondRow.addView(factCell("状态", paper.printed
+                        ? (paper.printedAt > 0 ? "已打印 " + paper.printedLabel() : "已打印")
+                        : "未打印"),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        secondRow.addView(factCell("方向", paper.direction.isEmpty() ? "—" : paper.direction),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        body.addView(secondRow);
+        TextView pathLabel = ui.label("位置");
+        pathLabel.setPadding(0, ui.dp(10), 0, 0);
+        body.addView(pathLabel);
+        TextView path = ui.text(paper.path, 11, ui.onSurfaceVariant, false);
+        path.setPadding(0, ui.dp(2), 0, 0);
+        path.setTextIsSelectable(true);
+        path.setMaxLines(2);
+        path.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        body.addView(path);
+
+        ImageView preview = new ImageView(this);
+        preview.setAdjustViewBounds(true);
+        preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        preview.setBackground(ui.rounded(ui.surfaceContainer, M3.RADIUS_M));
+        preview.setContentDescription("纸单第一页预览");
+        preview.setVisibility(View.GONE);
+        LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        previewParams.setMargins(0, ui.dp(14), 0, 0);
+        body.addView(preview, previewParams);
+        TextView caption = ui.text("", 11, ui.onSurfaceVariant, false);
+        caption.setPadding(0, ui.dp(5), 0, 0);
+        caption.setVisibility(View.GONE);
+        body.addView(caption);
+
+        Sheet sheet = sheet("纸单详情", scroll);
+        final Bitmap[] rendered = new Bitmap[1];
+        sheet.dialog.setOnDismissListener(dialog -> {
+            if (rendered[0] != null) {
+                rendered[0].recycle();
+                rendered[0] = null;
+            }
+        });
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.VERTICAL);
         if (paper.printed) {
             TextView reprint = ui.button("重新打印", true);
             reprint.setOnClickListener(view -> {
+                if (blockedByQueue()) {
+                    return;
+                }
                 sheet.dismiss();
                 queue = new ArrayList<>();
                 queue.add(paper);
@@ -1290,6 +1587,9 @@ public final class MainActivity extends Activity {
             });
             TextView mark = ui.textButton("标记未打印");
             mark.setOnClickListener(view -> {
+                if (blockedByQueue()) {
+                    return;
+                }
                 sheet.dismiss();
                 io.execute(() -> {
                     try {
@@ -1308,6 +1608,9 @@ public final class MainActivity extends Activity {
         } else {
             TextView printOne = ui.button("打印这一份", true);
             printOne.setOnClickListener(view -> {
+                if (blockedByQueue()) {
+                    return;
+                }
                 sheet.dismiss();
                 queue = new ArrayList<>();
                 queue.add(paper);
@@ -1316,6 +1619,9 @@ public final class MainActivity extends Activity {
             });
             TextView mark = ui.textButton("标记已打印");
             mark.setOnClickListener(view -> {
+                if (blockedByQueue()) {
+                    return;
+                }
                 sheet.dismiss();
                 io.execute(() -> {
                     try {
@@ -1337,6 +1643,60 @@ public final class MainActivity extends Activity {
         actions.addView(close);
         sheet.actions.addView(actions);
         sheet.show();
+
+        // 预览只读本地文件；失败就安静地不显示，不挡打印。
+        final int width = Math.min(ui.dp(300) * 3,
+                getResources().getDisplayMetrics().widthPixels - ui.dp(88));
+        io.execute(() -> {
+            final PaperPreview.Result result;
+            try {
+                result = PaperPreview.render(paper.file, width);
+            } catch (Exception ignored) {
+                return;
+            }
+            main.post(() -> {
+                if (!sheet.dialog.isShowing()) {
+                    result.bitmap.recycle();
+                    return;
+                }
+                rendered[0] = result.bitmap;
+                preview.setImageBitmap(result.bitmap);
+                preview.setVisibility(View.VISIBLE);
+                caption.setText("第 1 页 · 共 " + result.pages + " 页");
+                caption.setVisibility(View.VISIBLE);
+            });
+        });
+    }
+
+    /** 点按可复制的单号：看板与出库单是现场最常报给别人的两项。 */
+    private void addIdentity(LinearLayout body, String label, String value, float sizeSp) {
+        TextView caption = ui.label(label);
+        caption.setPadding(0, ui.dp(12), 0, 0);
+        body.addView(caption);
+        TextView text = ui.text(value, sizeSp, ui.onSurface, true);
+        text.setTypeface(Typeface.create("monospace", Typeface.BOLD));
+        text.setPadding(0, ui.dp(2), 0, 0);
+        text.setTextIsSelectable(true);
+        text.setContentDescription(label.replace(" · 点按复制", "") + " " + value + "，点按复制");
+        text.setOnClickListener(view -> {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText(label, value));
+                toast("已复制 " + value);
+            }
+        });
+        body.addView(text);
+    }
+
+    private LinearLayout factCell(String label, String value) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.addView(ui.label(label));
+        TextView text = ui.text(value, 14, ui.onSurface, false);
+        text.setPadding(0, ui.dp(2), 0, 0);
+        text.setTextIsSelectable(true);
+        cell.addView(text);
+        return cell;
     }
 
     private Sheet sheet(String title, View content) {
@@ -1451,7 +1811,7 @@ public final class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
-            return "1.1.0";
+            return "1.2.0";
         }
     }
 
@@ -1465,6 +1825,22 @@ public final class MainActivity extends Activity {
     private static FrameLayout.LayoutParams match() {
         return new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+    }
+
+    /** 高度封顶、内容少时自动收起的弹层滚动区。 */
+    private static final class MaxScrollView extends ScrollView {
+        private final int maxHeight;
+
+        MaxScrollView(Context context, int maxHeight) {
+            super(context);
+            this.maxHeight = Math.max(1, maxHeight);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(widthMeasureSpec,
+                    MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST));
+        }
     }
 
     // ------------------------------------------------------------------ 列表
@@ -1494,41 +1870,63 @@ public final class MainActivity extends Activity {
                 LinearLayout row = new LinearLayout(MainActivity.this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(ui.dp(13), ui.dp(12), ui.dp(12), ui.dp(12));
-                row.setMinimumHeight(ui.dp(82));
+                row.setPadding(ui.dp(12), ui.dp(11), ui.dp(10), ui.dp(11));
+                row.setMinimumHeight(ui.dp(92));
                 row.setFocusable(true);
                 row.setClickable(true);
                 wrap.addView(row, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-                CheckBox check = new CheckBox(MainActivity.this);
-                check.setClickable(false);
-                check.setFocusable(false);
-                check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                check.setButtonTintList(android.content.res.ColorStateList.valueOf(ui.primary));
-                row.addView(check, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(48)));
+                FrameLayout lead = new FrameLayout(MainActivity.this);
+                TextView mark = ui.text("", 12, ui.onPrimary, true);
+                mark.setGravity(Gravity.CENTER);
+                mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                FrameLayout.LayoutParams markParams = new FrameLayout.LayoutParams(
+                        ui.dp(27), ui.dp(27));
+                markParams.gravity = Gravity.CENTER;
+                lead.addView(mark, markParams);
+                row.addView(lead, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(48)));
 
                 LinearLayout column = new LinearLayout(MainActivity.this);
                 column.setOrientation(LinearLayout.VERTICAL);
-                column.setPadding(ui.dp(4), 0, ui.dp(8), 0);
+                column.setPadding(ui.dp(4), 0, ui.dp(6), 0);
                 TextView name = ui.text("", 16, ui.onSurface, true);
                 name.setMaxLines(2);
                 name.setEllipsize(TextUtils.TruncateAt.END);
                 TextView meta = ui.text("", 12, ui.onSurfaceVariant, false);
                 meta.setPadding(0, ui.dp(3), 0, 0);
+                meta.setMaxLines(1);
+                meta.setEllipsize(TextUtils.TruncateAt.END);
+                meta.setTypeface(Typeface.create("monospace", Typeface.NORMAL));
+                TextView summary = ui.text("", 11, ui.onSurfaceVariant, false);
+                summary.setPadding(0, ui.dp(3), 0, 0);
+                summary.setMaxLines(2);
+                summary.setEllipsize(TextUtils.TruncateAt.END);
                 LinearLayout badges = new LinearLayout(MainActivity.this);
                 badges.setOrientation(LinearLayout.HORIZONTAL);
+                badges.setGravity(Gravity.CENTER_VERTICAL);
                 badges.setPadding(0, ui.dp(7), 0, 0);
+                TextView kind = ui.badge("", ui.secondaryContainer, ui.onSecondaryContainer);
+                badges.addView(kind);
+                TextView linked = ui.text("", 11, ui.onSurfaceVariant, false);
+                linked.setTypeface(Typeface.create("monospace", Typeface.NORMAL));
+                linked.setPadding(ui.dp(7), 0, ui.dp(6), 0);
+                linked.setMaxLines(1);
+                linked.setEllipsize(TextUtils.TruncateAt.END);
+                badges.addView(linked, new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 TextView status = ui.badge("", ui.secondaryContainer, ui.onSecondaryContainer);
                 badges.addView(status);
                 column.addView(name);
                 column.addView(meta);
+                column.addView(summary);
                 column.addView(badges);
                 row.addView(column, new LinearLayout.LayoutParams(0,
                         ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
                 TextView right = ui.text("", 11, ui.onSurfaceVariant, true);
                 right.setGravity(Gravity.END);
+                right.setMinWidth(ui.dp(42));
                 row.addView(right);
 
                 ImageView more = new ImageView(MainActivity.this);
@@ -1536,7 +1934,7 @@ public final class MainActivity extends Activity {
                 more.setImageTintList(android.content.res.ColorStateList.valueOf(
                         ui.onSurfaceVariant));
                 more.setScaleType(ImageView.ScaleType.CENTER);
-                more.setContentDescription("纸单操作");
+                more.setContentDescription("纸单详情与操作");
                 more.setClickable(true);
                 more.setFocusable(true);
                 more.setMinimumWidth(ui.dp(40));
@@ -1545,7 +1943,8 @@ public final class MainActivity extends Activity {
                 more.setBackground(ui.ripple(Color.TRANSPARENT, 20, ui.onSurface));
                 row.addView(more, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(48)));
 
-                holder = new Holder(row, check, name, meta, status, right, more);
+                holder = new Holder(row, lead, mark, name, meta, summary, kind, linked, status,
+                        right, more);
                 wrap.setTag(holder);
                 convertView = wrap;
             } else {
@@ -1553,11 +1952,32 @@ public final class MainActivity extends Activity {
             }
 
             Paper paper = visible.get(position);
-            boolean isSelected = selected.contains(paper.name);
+            Integer order = selectionOrder.get(paper.name);
+            boolean isSelected = order != null;
             holder.name.setText(paper.title());
-            holder.meta.setText(paper.subtitle());
-            holder.check.setVisibility(tab == TAB_UNPRINTED ? View.VISIBLE : View.GONE);
-            holder.check.setChecked(isSelected);
+            String identity = paper.identityLine();
+            holder.meta.setText(identity);
+            holder.meta.setVisibility(identity.isEmpty() ? View.GONE : View.VISIBLE);
+            String summary = paper.summaryLine();
+            holder.summary.setText(summary);
+            holder.summary.setVisibility(summary.isEmpty() ? View.GONE : View.VISIBLE);
+            holder.lead.setVisibility(tab == TAB_UNPRINTED ? View.VISIBLE : View.GONE);
+            if (isSelected) {
+                holder.mark.setText(String.valueOf(order));
+                holder.mark.setTextColor(ui.onPrimary);
+                holder.mark.setBackground(ui.rounded(ui.primary, 14));
+            } else {
+                holder.mark.setText("");
+                holder.mark.setBackground(ui.stroked(ui.surfaceLow, 14, ui.outline, 1.5f));
+            }
+            holder.kind.setText(paper.label);
+            holder.kind.setBackground(ui.rounded(
+                    paper.isDelivery() ? ui.tertiaryContainer : ui.secondaryContainer, 9));
+            holder.kind.setTextColor(paper.isDelivery()
+                    ? ui.onTertiaryContainer : ui.onSecondaryContainer);
+            String linked = paper.outbound;
+            holder.linked.setText(linked);
+            holder.linked.setVisibility(linked.isEmpty() ? View.GONE : View.VISIBLE);
             holder.status.setText(paper.printed ? "已打印" : "未打印");
             holder.status.setBackground(ui.rounded(
                     paper.printed ? ui.successContainer : ui.secondaryContainer,
@@ -1565,25 +1985,26 @@ public final class MainActivity extends Activity {
             holder.status.setTextColor(paper.printed ? ui.onSuccessContainer
                     : ui.onSecondaryContainer);
             if (paper.printed) {
-                holder.right.setText(paper.printedAt > 0
-                        ? clock.format(new Date(paper.printedAt)) : paper.timeLabel());
+                holder.right.setText(paper.printedLabel().isEmpty()
+                        ? paper.timeLabel() : paper.printedLabel());
                 holder.right.setTextColor(ui.success);
-            } else if (isSelected) {
-                holder.right.setText("已选");
-                holder.right.setTextColor(ui.primary);
             } else {
-                holder.right.setText("待打印");
-                holder.right.setTextColor(ui.onSurfaceVariant);
+                holder.right.setText(paper.timeLabel());
+                holder.right.setTextColor(isSelected ? ui.primary : ui.onSurfaceVariant);
             }
             holder.row.setBackground(isSelected && tab == TAB_UNPRINTED
                     ? ui.stroked(ui.primaryContainer, M3.RADIUS_L, ui.primary, 1.5f)
                     : ui.rounded(ui.surfaceLow, M3.RADIUS_L));
             holder.row.setContentDescription(paper.spoken()
-                    + (tab == TAB_UNPRINTED ? (isSelected ? "，已选择" : "，未选择") : ""));
+                    + (tab == TAB_UNPRINTED
+                    ? (isSelected ? "，已选择，第 " + order + " 份" : "，未选择") : ""));
             holder.row.setOnClickListener(view -> {
                 if (tab == TAB_PRINTED) {
                     showPaperSheet(paper);
                 } else {
+                    if (blockedByQueue()) {
+                        return;
+                    }
                     if (selected.contains(paper.name)) {
                         selected.remove(paper.name);
                     } else {
@@ -1605,7 +2026,7 @@ public final class MainActivity extends Activity {
                     if (tab == TAB_UNPRINTED) {
                         info.setCheckable(true);
                         info.setChecked(selected.contains(paper.name));
-                        info.setClassName(CheckBox.class.getName());
+                        info.setClassName("android.widget.CheckBox");
                     }
                 }
             });
@@ -1614,19 +2035,28 @@ public final class MainActivity extends Activity {
 
         private final class Holder {
             final LinearLayout row;
-            final CheckBox check;
+            final FrameLayout lead;
+            final TextView mark;
             final TextView name;
             final TextView meta;
+            final TextView summary;
+            final TextView kind;
+            final TextView linked;
             final TextView status;
             final TextView right;
             final ImageView more;
 
-            Holder(LinearLayout row, CheckBox check, TextView name,
-                   TextView meta, TextView status, TextView right, ImageView more) {
+            Holder(LinearLayout row, FrameLayout lead, TextView mark, TextView name,
+                   TextView meta, TextView summary, TextView kind, TextView linked,
+                   TextView status, TextView right, ImageView more) {
                 this.row = row;
-                this.check = check;
+                this.lead = lead;
+                this.mark = mark;
                 this.name = name;
                 this.meta = meta;
+                this.summary = summary;
+                this.kind = kind;
+                this.linked = linked;
                 this.status = status;
                 this.right = right;
                 this.more = more;

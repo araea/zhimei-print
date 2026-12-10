@@ -23,13 +23,15 @@ public final class PaperProvider extends ContentProvider {
     };
 
     static Uri uriFor(Paper paper) {
-        return new Uri.Builder()
+        Uri.Builder builder = new Uri.Builder()
                 .scheme("content")
                 .authority(AUTHORITY)
-                .appendPath("paper")
-                .appendPath(paper.month)
-                .appendPath(paper.name)
-                .build();
+                .appendPath("paper");
+        // 根目录下手工放的 PDF 没有月份目录；provider 也接受 paper/<名字>。
+        if (!"根目录".equals(paper.month)) {
+            builder.appendPath(paper.month);
+        }
+        return builder.appendPath(paper.name).build();
     }
 
     @Override
@@ -76,18 +78,22 @@ public final class PaperProvider extends ContentProvider {
 
     private static File resolve(Uri uri) {
         List<String> segments = uri.getPathSegments();
-        if (segments.size() != 3 || !"paper".equals(segments.get(0))) {
+        if (segments.isEmpty() || !"paper".equals(segments.get(0))
+                || (segments.size() != 2 && segments.size() != 3)) {
             throw new IllegalArgumentException("纸单路径无效");
         }
-        String month = segments.get(1);
-        String name = segments.get(2);
-        if (!month.matches("\\d{4}-\\d{2}") || name.contains("/") || name.contains("\\")
-                || name.startsWith(".") || !name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")) {
+        String month = segments.size() == 3 ? segments.get(1) : null;
+        String name = segments.get(segments.size() - 1);
+        if ((month != null && !month.matches("\\d{4}-\\d{2}"))
+                || name.contains("/") || name.contains("\\")
+                || name.startsWith(".")
+                || !name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")) {
             throw new IllegalArgumentException("纸单路径无效");
         }
         try {
             File root = PaperStore.root().getCanonicalFile();
-            File file = new File(new File(root, month), name).getCanonicalFile();
+            File file = (month == null ? new File(root, name)
+                    : new File(new File(root, month), name)).getCanonicalFile();
             if (!file.toPath().startsWith(root.toPath()) || !file.isFile()) {
                 throw new IllegalArgumentException("纸单不在目录内");
             }
