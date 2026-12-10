@@ -10,7 +10,7 @@
 
 ## 安装
 
-发布包里的 `zhimei-print-<版本>.apk` 可直接安装（[最新 Release](https://github.com/araea/zhimei-print/releases/latest)）。需要：
+发布包里的 `ZhimeiPrint-<版本>.apk` 可直接安装（[最新 Release](https://github.com/araea/zhimei-print/releases/latest)）。需要：
 
 - Android 8.0+（`minSdk 26`）；
 - 华为智慧生活 17+（包含 `com.huawei.smarthome.activity.PrinterLauncherActivity`）；
