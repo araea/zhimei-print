@@ -18,20 +18,23 @@ import java.util.Map;
  */
 final class PaperIndex {
     static final String FILE_NAME = ".zhimei-paper-index.json";
-    private static final long MAX_BYTES = 4L * 1024 * 1024;
+    private static final long MAX_BYTES = 16L * 1024 * 1024;
 
     final Map<String, JSONObject> entries;
+    final Map<String, JSONObject> packs;
     final long updatedAt;
     final String error;
 
-    private PaperIndex(Map<String, JSONObject> entries, long updatedAt, String error) {
+    private PaperIndex(Map<String, JSONObject> entries, Map<String, JSONObject> packs,
+                       long updatedAt, String error) {
         this.entries = entries;
+        this.packs = packs;
         this.updatedAt = updatedAt;
         this.error = error;
     }
 
     static PaperIndex empty(String error) {
-        return new PaperIndex(Collections.emptyMap(), 0, error);
+        return new PaperIndex(Collections.emptyMap(), Collections.emptyMap(), 0, error);
     }
 
     static PaperIndex read(File root) {
@@ -46,34 +49,53 @@ final class PaperIndex {
         try {
             byte[] raw = Files.readAllBytes(file.toPath());
             JSONObject rootJson = new JSONObject(new String(raw, StandardCharsets.UTF_8));
-            if (rootJson.optInt("version", 0) != 1) {
+            int version = rootJson.optInt("version", 0);
+            if (version != 1 && version != 2) {
                 return empty("索引版本不认识");
             }
             JSONObject papers = rootJson.optJSONObject("papers");
+            JSONObject packs = rootJson.optJSONObject("packs");
             if (papers == null) {
-                return new PaperIndex(Collections.emptyMap(), updatedAt, null);
+                papers = new JSONObject();
             }
-            Map<String, JSONObject> entries = new HashMap<>();
-            Iterator<String> keys = papers.keys();
-            while (keys.hasNext()) {
-                String key = keys.next();
-                JSONObject entry = papers.optJSONObject(key);
-                if (entry != null) {
-                    entries.put(key, entry);
-                }
+            if (packs == null) {
+                packs = new JSONObject();
             }
-            return new PaperIndex(entries, updatedAt, null);
+            Map<String, JSONObject> entries = readMap(papers);
+            Map<String, JSONObject> packEntries = readMap(packs);
+            return new PaperIndex(entries, packEntries, updatedAt, null);
         } catch (Exception error) {
             return empty("索引读不出来：" + (error.getMessage() == null
                     ? error.getClass().getSimpleName() : error.getMessage()));
         }
     }
 
+    private static Map<String, JSONObject> readMap(JSONObject source) {
+        Map<String, JSONObject> out = new HashMap<>();
+        Iterator<String> keys = source.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            JSONObject entry = source.optJSONObject(key);
+            if (entry != null) {
+                out.put(key, entry);
+            }
+        }
+        return out;
+    }
+
     JSONObject get(String name) {
         return entries.get(name);
     }
 
+    JSONObject pack(String name) {
+        return packs.get(name);
+    }
+
     int size() {
         return entries.size();
+    }
+
+    int packCount() {
+        return packs.size();
     }
 }

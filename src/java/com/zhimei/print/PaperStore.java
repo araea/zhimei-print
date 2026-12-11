@@ -14,8 +14,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Set;
 import java.util.HashSet;
@@ -64,18 +66,22 @@ final class PaperStore {
                 state.put("files", files);
             }
             long now = System.currentTimeMillis();
-            List<Paper> unprinted = new ArrayList<>();
-            List<Paper> printed = new ArrayList<>();
+            List<Paper> all = new ArrayList<>();
+            Map<String, Paper> byName = new HashMap<>();
             Set<String> seen = new HashSet<>();
             boolean dirty = false;
-            File[] months = root.listFiles();
-            if (months != null) {
-                for (File month : months) {
-                    if (month.isHidden()) {
+            File[] children = root.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    if (child.isHidden()) {
                         continue;
                     }
-                    if (month.isDirectory()) {
-                        File[] papers = month.listFiles();
+                    if (child.isDirectory() && PrintPack.DIR_NAME.equals(child.getName())) {
+                        // 打印包单独扫描，不混进纸单列表。
+                        continue;
+                    }
+                    if (child.isDirectory()) {
+                        File[] papers = child.listFiles();
                         if (papers == null) {
                             continue;
                         }
@@ -83,82 +89,54 @@ final class PaperStore {
                             if (!isPdf(file) || file.isHidden()) {
                                 continue;
                             }
-                            Paper paper = Paper.from(file, month.getName(),
+                            Paper paper = Paper.from(file, child.getName(),
                                     index.get(file.getName()));
-                            String key = paper.name;
-                            seen.add(key);
-                            JSONObject entry = files.optJSONObject(key);
-                            boolean current = entry != null
-                                    && entry.optLong("mtime", -1) == paper.mtime
-                                    && entry.optLong("size", -1) == paper.size;
-                            boolean manual = current && entry.optBoolean("manual_unprinted", false);
-                            boolean isPrinted = current && !manual
-                                    && entry.optLong("printed_at", 0) > 0;
-                            if (current) {
-                                paper.printed = isPrinted;
-                                paper.source = entry.optString("source", "");
-                                paper.printedAt = entry.optLong("printed_at", 0);
-                                paper.manualUnprinted = manual;
-                                paper.pinnedUntil = entry.optLong("pinned_until", 0);
-                            }
-                            if (!paper.printed && !manual && records != null) {
-                                PrintRecords.Record match =
-                                        PrintRecords.find(records, paper.name, paper.mtime);
-                                if (match != null) {
-                                    paper.printed = true;
-                                    paper.printedAt = match.time;
-                                    paper.source = "cv81";
-                                    paper.manualUnprinted = false;
-                                    entry = entryFor(paper, now);
-                                    entry.put("printed_at", match.time);
-                                    entry.put("source", "cv81");
-                                    files.put(key, entry);
-                                    dirty = true;
-                                }
-                            }
-                            if (paper.printed) {
-                                printed.add(paper);
-                            } else {
-                                unprinted.add(paper);
-                            }
+                            dirty |= applyPaperState(paper, files, records, now);
+                            all.add(paper);
+                            byName.put(paper.name, paper);
+                            seen.add(paper.name);
                         }
-                    } else if (isPdf(month)) {
-                        Paper paper = Paper.from(month, "根目录", index.get(month.getName()));
-                        // 根目录下的 PDF 也纳入扫描；正常不会出现，但手工放进去时不应消失。
-                        JSONObject entry = files.optJSONObject(paper.name);
-                        boolean current = entry != null
-                                && entry.optLong("mtime", -1) == paper.mtime
-                                && entry.optLong("size", -1) == paper.size;
-                        paper.printed = current && !entry.optBoolean("manual_unprinted", false)
-                                && entry.optLong("printed_at", 0) > 0;
-                        if (paper.printed) {
-                            paper.printedAt = entry.optLong("printed_at", 0);
-                            paper.source = entry.optString("source", "");
-                        } else if (records != null && (entry == null
-                                || !entry.optBoolean("manual_unprinted", false))) {
-                            PrintRecords.Record match =
-                                    PrintRecords.find(records, paper.name, paper.mtime);
-                            if (match != null) {
-                                paper.printed = true;
-                                paper.printedAt = match.time;
-                                paper.source = "cv81";
-                                JSONObject fresh = entryFor(paper, now);
-                                fresh.put("printed_at", match.time);
-                                fresh.put("source", "cv81");
-                                files.put(paper.name, fresh);
-                                dirty = true;
-                            }
-                        }
-                        if (paper.printed) {
-                            printed.add(paper);
-                        } else {
-                            unprinted.add(paper);
-                        }
+                    } else if (isPdf(child)) {
+                        Paper paper = Paper.from(child, "根目录", index.get(child.getName()));
+                        dirty |= applyPaperState(paper, files, records, now);
+                        all.add(paper);
+                        byName.put(paper.name, paper);
                         seen.add(paper.name);
                     }
                 }
             }
+            // 先处理打印包：包内的 cv81 记录可能一次把整批纸单标为已打印，
+            // 之后重算每份纸单的状态，快照生成时就不会先显示未打印再跳一次。
+            boolean[] packChanged = new boolean[1];
+            List<PrintPack> packs = scanPacks(
+                    root, index, files, records, byName, now, packChanged);
+            dirty |= packChanged[0];
+            List<Paper> unprinted = new ArrayList<>();
+            List<Paper> printed = new ArrayList<>();
+            for (Paper paper : all) {
+                JSONObject entry = files.optJSONObject(paper.name);
+                boolean current = current(entry, paper.mtime, paper.size);
+                boolean manual = current && entry.optBoolean("manual_unprinted", false);
+                paper.printed = current && !manual && entry.optLong("printed_at", 0) > 0;
+                if (current) {
+                    paper.source = entry.optString("source", "");
+                    paper.printedAt = paper.printed ? entry.optLong("printed_at", 0) : 0;
+                    paper.manualUnprinted = manual;
+                    paper.pinnedUntil = entry.optLong("pinned_until", 0);
+                } else {
+                    paper.source = "";
+                    paper.printedAt = 0;
+                    paper.manualUnprinted = false;
+                    paper.pinnedUntil = 0;
+                }
+                if (paper.printed) {
+                    printed.add(paper);
+                } else {
+                    unprinted.add(paper);
+                }
+            }
             prune(files, seen, now);
+            dirty |= prunePacks(state, packs, now);
             // 按真实出单时间排；旧文件没有索引时才退回 mtime。打印顺序与现场序号一致。
             unprinted.sort(Comparator
                     .comparingLong(Paper::sortTime)
@@ -166,11 +144,138 @@ final class PaperStore {
             printed.sort((left, right) -> Long.compare(
                     right.printedAt > 0 ? right.printedAt : right.mtime,
                     left.printedAt > 0 ? left.printedAt : left.mtime));
+            // 待打印的包排前面；同组按出单时间从新到旧，最近一批最先看到。
+            packs.sort((left, right) -> {
+                if (left.printed != right.printed) {
+                    return left.printed ? 1 : -1;
+                }
+                return Long.compare(right.created, left.created);
+            });
             if (dirty) {
                 save(root, state);
             }
-            return new Snapshot(unprinted, printed, root, state, index);
+            return new Snapshot(unprinted, printed, packs, root, state, index);
         }
+    }
+
+    /** 单份纸单的状态：共享状态 + cv81 记录。返回是否改了状态文件。 */
+    private static boolean applyPaperState(Paper paper, JSONObject files,
+                                           List<PrintRecords.Record> records, long now)
+            throws Exception {
+        JSONObject entry = files.optJSONObject(paper.name);
+        boolean current = current(entry, paper.mtime, paper.size);
+        boolean manual = current && entry.optBoolean("manual_unprinted", false);
+        boolean isPrinted = current && !manual && entry.optLong("printed_at", 0) > 0;
+        if (current) {
+            paper.printed = isPrinted;
+            paper.source = entry.optString("source", "");
+            paper.printedAt = entry.optLong("printed_at", 0);
+            paper.manualUnprinted = manual;
+            paper.pinnedUntil = entry.optLong("pinned_until", 0);
+        }
+        if (paper.printed || manual || records == null) {
+            return false;
+        }
+        PrintRecords.Record match = PrintRecords.find(records, paper.name, paper.mtime);
+        if (match == null) {
+            return false;
+        }
+        paper.printed = true;
+        paper.printedAt = match.time;
+        paper.source = "cv81";
+        paper.manualUnprinted = false;
+        entry = entryFor(paper, now);
+        entry.put("printed_at", match.time);
+        entry.put("source", "cv81");
+        files.put(paper.name, entry);
+        return true;
+    }
+
+    /** 扫描打印包目录。包文件本身与索引清单缺失时仍展示，只是不能自动回写成员。 */
+    private static List<PrintPack> scanPacks(File root, PaperIndex index, JSONObject files,
+                                             List<PrintRecords.Record> records,
+                                             Map<String, Paper> byName, long now,
+                                             boolean[] changed) throws Exception {
+        List<PrintPack> packs = new ArrayList<>();
+        File dir = new File(root, PrintPack.DIR_NAME);
+        File[] entries = dir.listFiles();
+        if (entries == null) {
+            return packs;
+        }
+        for (File file : entries) {
+            if (!isPdf(file) || file.isHidden() || !PrintPack.validName(file.getName())) {
+                continue;
+            }
+            PrintPack pack = PrintPack.from(file, index.pack(file.getName()), files, byName);
+            if (pack.manifest && records != null && !pack.printed) {
+                // 包文件名是唯一的；cv81 记录时间不早于这一批的出单时间即可。
+                PrintRecords.Record match = PrintRecords.find(
+                        records, pack.name, pack.created * 1000L);
+                if (match != null && markItemsIn(files, pack, match.time, "cv81", now) > 0) {
+                    changed[0] = true;
+                    pack = PrintPack.from(file, index.pack(file.getName()), files, byName);
+                }
+            }
+            packs.add(pack);
+        }
+        return packs;
+    }
+
+    /** 包内成员的批量状态写入；只碰与包内版本一致的条目，绝不覆盖更新后的版本。 */
+    private static int markItemsIn(JSONObject files, PrintPack pack, long printedAt,
+                                   String source, long now) throws Exception {
+        int changed = 0;
+        for (PrintPack.Item item : pack.items) {
+            if (item.mtime <= 0 || item.size <= 0) {
+                continue;
+            }
+            JSONObject entry = files.optJSONObject(item.name);
+            if (entry != null) {
+                if (entry.optLong("mtime", -1) != item.mtime
+                        || entry.optLong("size", -1) != item.size) {
+                    continue;
+                }
+            } else {
+                entry = entryFor(item, now);
+            }
+            long at = Math.max(1, printedAt);
+            if (entry.optLong("printed_at", 0) == at
+                    && entry.optString("source", "").equals(source == null ? "" : source)
+                    && !entry.optBoolean("manual_unprinted", false)
+                    && entry.optLong("pinned_until", 0) == 0) {
+                continue;
+            }
+            try {
+                entry.put("printed_at", at);
+                entry.put("source", source == null ? "" : source);
+                entry.put("manual_unprinted", false);
+                entry.put("pinned_until", 0);
+                entry.put("last_seen", now);
+            } catch (Exception ignored) {
+                // 固定键，不会失败。
+            }
+            files.put(item.name, entry);
+            changed++;
+        }
+        return changed;
+    }
+
+    private static JSONObject entryFor(PrintPack.Item item, long now) {
+        JSONObject entry = new JSONObject();
+        try {
+            entry.put("order", item.board == null ? "" : item.board);
+            entry.put("kind", item.kind == null ? "" : item.kind);
+            entry.put("mtime", item.mtime);
+            entry.put("size", item.size);
+            entry.put("printed_at", 0);
+            entry.put("source", "");
+            entry.put("manual_unprinted", false);
+            entry.put("pinned_until", 0);
+            entry.put("last_seen", now);
+        } catch (Exception ignored) {
+            // 固定键，不会失败。
+        }
+        return entry;
     }
 
     static void mark(Context context, Paper paper, boolean printed, String source) throws Exception {
@@ -268,6 +373,98 @@ final class PaperStore {
             }
             save(root, state);
         }
+    }
+
+    /** 打开打印包前 pin 住包文件，知微清理不会在预览途中把它删掉。 */
+    static void pinPack(Context context, PrintPack pack) throws Exception {
+        synchronized (LOCK) {
+            File root = root();
+            JSONObject state = load(root);
+            JSONObject packs = ensurePacks(state);
+            JSONObject entry = packs.optJSONObject(pack.name);
+            if (entry == null) {
+                entry = packEntry(pack);
+            } else {
+                entry.put("mtime", pack.mtime);
+                entry.put("size", pack.size);
+            }
+            entry.put("pinned_until", System.currentTimeMillis() + 15L * 60_000L);
+            entry.put("last_seen", System.currentTimeMillis());
+            if (!entry.has("printed_at")) {
+                entry.put("printed_at", 0);
+            }
+            packs.put(pack.name, entry);
+            save(root, state);
+        }
+    }
+
+    static void unpinPack(Context context, PrintPack pack) {
+        try {
+            synchronized (LOCK) {
+                File root = root();
+                JSONObject state = load(root);
+                JSONObject packs = state.optJSONObject("packs");
+                if (packs == null) {
+                    return;
+                }
+                JSONObject entry = packs.optJSONObject(pack.name);
+                if (entry == null || entry.optLong("pinned_until", 0) == 0) {
+                    return;
+                }
+                entry.put("pinned_until", 0);
+                save(root, state);
+            }
+        } catch (Exception ignored) {
+            // 取消 pin 失败只会让知微晚一点清理，不影响打印。
+        }
+    }
+
+    /**
+     * 打印包核对出纸后，只把仍与包内版本一致的成员记为已打印。
+     * 返回真正写进去的份数；源文件已更新成新版本的成员不会被误标。
+     */
+    static int markPackItems(Context context, PrintPack pack, long printedAt, String source)
+            throws Exception {
+        if (pack == null || !pack.manifest) {
+            return 0;
+        }
+        synchronized (LOCK) {
+            File root = root();
+            JSONObject state = load(root);
+            JSONObject files = ensureFiles(state);
+            long now = System.currentTimeMillis();
+            int marked = markItemsIn(files, pack, printedAt, source, now);
+            if (marked == 0) {
+                return 0;
+            }
+            JSONObject packs = ensurePacks(state);
+            JSONObject entry = packs.optJSONObject(pack.name);
+            if (entry == null) {
+                entry = packEntry(pack);
+            }
+            entry.put("printed_at", Math.max(1, printedAt));
+            entry.put("source", source == null ? "" : source);
+            entry.put("pinned_until", 0);
+            entry.put("last_seen", now);
+            packs.put(pack.name, entry);
+            save(root, state);
+            return marked;
+        }
+    }
+
+    private static JSONObject packEntry(PrintPack pack) {
+        JSONObject entry = new JSONObject();
+        try {
+            entry.put("mtime", pack.mtime);
+            entry.put("size", pack.size);
+            entry.put("printed_at", 0);
+            entry.put("source", "");
+            entry.put("pinned_until", 0);
+            entry.put("last_seen", System.currentTimeMillis());
+        } catch (Exception ignored) {
+            // 固定键，不会失败。
+        }
+        return entry;
     }
 
     /** 合并前把整批源文件一起 pin 住，只写一次状态文件。 */
@@ -413,6 +610,15 @@ final class PaperStore {
         return files;
     }
 
+    private static JSONObject ensurePacks(JSONObject state) throws Exception {
+        JSONObject packs = state.optJSONObject("packs");
+        if (packs == null) {
+            packs = new JSONObject();
+            state.put("packs", packs);
+        }
+        return packs;
+    }
+
     private static boolean current(JSONObject entry, long mtime, long size) {
         return entry != null
                 && entry.optLong("mtime", -1) == mtime
@@ -471,6 +677,43 @@ final class PaperStore {
         for (String key : remove) {
             files.remove(key);
         }
+    }
+
+    /** 包状态只服务于 pin 与清理核对；包文件不在目录里且很久没见时收回。 */
+    private static boolean prunePacks(JSONObject state, List<PrintPack> packs, long now) {
+        JSONObject stored = state.optJSONObject("packs");
+        if (stored == null) {
+            return false;
+        }
+        Set<String> alive = new HashSet<>();
+        for (PrintPack pack : packs) {
+            alive.add(pack.name);
+            JSONObject entry = stored.optJSONObject(pack.name);
+            if (entry != null) {
+                try {
+                    entry.put("last_seen", now);
+                } catch (Exception ignored) {
+                    // 固定键，不会失败。
+                }
+            }
+        }
+        Iterator<String> keys = stored.keys();
+        List<String> remove = new ArrayList<>();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if (alive.contains(key)) {
+                continue;
+            }
+            JSONObject entry = stored.optJSONObject(key);
+            long lastSeen = entry == null ? 0 : entry.optLong("last_seen", 0);
+            if (lastSeen > 0 && now - lastSeen > KEEP_UNKNOWN_MS) {
+                remove.add(key);
+            }
+        }
+        for (String key : remove) {
+            stored.remove(key);
+        }
+        return !remove.isEmpty();
     }
 
     private static JSONObject load(File root) {
@@ -545,14 +788,16 @@ final class PaperStore {
     static final class Snapshot {
         final List<Paper> unprinted;
         final List<Paper> printed;
+        final List<PrintPack> packs;
         final File root;
         final JSONObject state;
         final PaperIndex index;
 
-        Snapshot(List<Paper> unprinted, List<Paper> printed, File root, JSONObject state,
-                 PaperIndex index) {
+        Snapshot(List<Paper> unprinted, List<Paper> printed, List<PrintPack> packs,
+                 File root, JSONObject state, PaperIndex index) {
             this.unprinted = unprinted;
             this.printed = printed;
+            this.packs = packs;
             this.root = root;
             this.state = state;
             this.index = index;

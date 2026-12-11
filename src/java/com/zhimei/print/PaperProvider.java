@@ -44,6 +44,16 @@ public final class PaperProvider extends ContentProvider {
                 .build();
     }
 
+    /** 知微生成的打印包在共享目录的 `打印包/` 下，只读暴露给华为预览。 */
+    static Uri uriFor(PrintPack pack) {
+        return new Uri.Builder()
+                .scheme("content")
+                .authority(AUTHORITY)
+                .appendPath("pack")
+                .appendPath(pack.name)
+                .build();
+    }
+
     @Override
     public boolean onCreate() {
         return true;
@@ -94,6 +104,9 @@ public final class PaperProvider extends ContentProvider {
         if ("merged".equals(segments.get(0))) {
             return resolveMerged(uri, segments);
         }
+        if ("pack".equals(segments.get(0))) {
+            return resolvePack(uri, segments);
+        }
         if (!"paper".equals(segments.get(0))
                 || (segments.size() != 2 && segments.size() != 3)) {
             throw new IllegalArgumentException("纸单路径无效");
@@ -118,6 +131,29 @@ public final class PaperProvider extends ContentProvider {
             throw error;
         } catch (Exception error) {
             throw new IllegalArgumentException("纸单路径读不到", error);
+        }
+    }
+
+    private File resolvePack(Uri uri, List<String> segments) {
+        if (segments.size() != 2) {
+            throw new IllegalArgumentException("打印包路径无效");
+        }
+        String name = segments.get(1);
+        if (!PrintPack.validName(name)) {
+            throw new IllegalArgumentException("打印包路径无效");
+        }
+        try {
+            File root = PaperStore.root().getCanonicalFile();
+            File dir = new File(root, PrintPack.DIR_NAME).getCanonicalFile();
+            File file = new File(dir, name).getCanonicalFile();
+            if (!file.toPath().startsWith(dir.toPath()) || !file.isFile()) {
+                throw new IllegalArgumentException("打印包不在目录内");
+            }
+            return file;
+        } catch (IllegalArgumentException error) {
+            throw error;
+        } catch (Exception error) {
+            throw new IllegalArgumentException("打印包读不到", error);
         }
     }
 
