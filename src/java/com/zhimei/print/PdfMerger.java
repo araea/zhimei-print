@@ -1,0 +1,2034 @@
+package com.zhimei.print;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.zip.Inflater;
+
+/**
+ * 把多份 PDF 合成一份，保留原始页面的矢量文字与图片，不栅格化。
+ *
+ * <p>只做「页面搬运」：解析每份 PDF 的对象、沿页面树取出每一页，把页面的
+ * Resources / Contents / Group 以及它们引用到的对象复制到新文档，最后重写
+ * 交叉引用表。源文档里的表单、书签、注释与结构树不参与打印，也不复制；
+ * 页面尺寸、旋转、透明组与字体保持原样。</p>
+ *
+ * <p>支持 PDF 1.0–1.7 的经典 xref 表、xref 流、对象流与增量更新；遇到加密、
+ * 未知过滤器或损坏的对象时直接失败，由调用方退回逐份打印，绝不静默丢页。</p>
+ */
+final class PdfMerger {
+    /** 合并上限：纸单场景远小于这个数，封顶只防坏文件把内存吃光。 */
+    private static final int MAX_PAGES = 800;
+    private static final long MAX_INPUT_BYTES = 64L * 1024 * 1024;
+    private static final long MAX_OUTPUT_BYTES = 192L * 1024 * 1024;
+    private static final int MAX_OBJECTS_PER_DOC = 200_000;
+
+    private PdfMerger() {}
+
+    interface Progress {
+        /** 在 IO 线程调用；done 从 1 开始，total 是文件数。 */
+        void onFile(int done, int total, String name);
+    }
+
+    static final class Result {
+        final int pages;
+        final int files;
+        final long bytes;
+
+        Result(int pages, int files, long bytes) {
+            this.pages = pages;
+            this.files = files;
+            this.bytes = bytes;
+        }
+    }
+
+    static final class MergeException extends Exception {
+        private static final long serialVersionUID = 1L;
+
+        MergeException(String message) {
+            super(message);
+        }
+
+        MergeException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    static Result merge(List<File> inputs, File output, Progress progress)
+            throws MergeException {
+        if (inputs == null || inputs.isEmpty()) {
+            throw new MergeException("没有要合并的纸单");
+        }
+        Target target = new Target();
+        int totalPages = 0;
+        long totalBytes = 0;
+        for (int index = 0; index < inputs.size(); index++) {
+            File input = inputs.get(index);
+            if (input == null || !input.isFile()) {
+                throw new MergeException("纸单不存在：" + (input == null ? "" : input.getName()));
+            }
+            if (input.length() > MAX_INPUT_BYTES) {
+                throw new MergeException("单份 PDF 太大，无法合并：" + input.getName());
+            }
+            totalBytes += input.length();
+            if (totalBytes > MAX_INPUT_BYTES) {
+                throw new MergeException("所选纸单总量太大，请分批打印");
+            }
+            byte[] raw = read(input);
+            Doc doc;
+            try {
+                doc = Doc.parse(raw);
+            } catch (MergeException error) {
+                throw new MergeException("解析失败 · " + input.getName() + "：" + error.getMessage(), error);
+            }
+            if (doc.encrypted) {
+                throw new MergeException("PDF 已加密，无法合并：" + input.getName());
+            }
+            List<Page> pages;
+            try {
+                pages = doc.pages();
+            } catch (MergeException error) {
+                throw new MergeException("页面树读不出来 · " + input.getName() + "：" + error.getMessage(), error);
+            }
+            if (pages.isEmpty()) {
+                throw new MergeException("PDF 没有页面：" + input.getName());
+            }
+            totalPages += pages.size();
+            if (totalPages > MAX_PAGES) {
+                throw new MergeException("合并后超过 " + MAX_PAGES + " 页，请分批打印");
+            }
+            try {
+                target.add(doc, pages);
+            } catch (MergeException error) {
+                throw new MergeException("复制页面失败 · " + input.getName() + "：" + error.getMessage(), error);
+            }
+            if (progress != null) {
+                progress.onFile(index + 1, inputs.size(), input.getName());
+            }
+        }
+        if (totalPages == 0) {
+            throw new MergeException("没有可打印的页面");
+        }
+        byte[] bytes = target.write();
+        if (bytes.length > MAX_OUTPUT_BYTES) {
+            throw new MergeException("合并后的 PDF 太大，请分批打印");
+        }
+        // 自己再读一遍：确认交叉引用、页面树与页数都能被独立解析。
+        try {
+            Doc check = Doc.parse(bytes);
+            int count = check.pages().size();
+            if (count != totalPages) {
+                throw new MergeException("合并结果页数不一致：应为 " + totalPages + "，实际 " + count);
+            }
+        } catch (MergeException error) {
+            throw new MergeException("合并结果校验失败：" + error.getMessage(), error);
+        }
+        writeAtomically(output, bytes);
+        return new Result(totalPages, inputs.size(), bytes.length);
+    }
+
+    private static byte[] read(File file) throws MergeException {
+        if (file.length() > MAX_INPUT_BYTES) {
+            throw new MergeException("文件太大");
+        }
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] data = new byte[(int) file.length()];
+            int offset = 0;
+            while (offset < data.length) {
+                int count = in.read(data, offset, data.length - offset);
+                if (count < 0) {
+                    break;
+                }
+                offset += count;
+            }
+            if (offset != data.length) {
+                throw new MergeException("文件读取不完整");
+            }
+            return data;
+        } catch (MergeException error) {
+            throw error;
+        } catch (Exception error) {
+            throw new MergeException("读取失败：" + error.getMessage(), error);
+        }
+    }
+
+    private static void writeAtomically(File output, byte[] bytes) throws MergeException {
+        File parent = output.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new MergeException("无法创建合并缓存目录");
+        }
+        File temporary = new File(parent, output.getName() + ".tmp-"
+                + Long.toHexString(System.nanoTime()));
+        try {
+            try (FileOutputStream out = new FileOutputStream(temporary)) {
+                out.write(bytes);
+                out.getFD().sync();
+            }
+            if (!temporary.renameTo(output)) {
+                if (!output.delete() || !temporary.renameTo(output)) {
+                    throw new MergeException("合并结果写不进去");
+                }
+            }
+        } catch (MergeException error) {
+            //noinspection ResultOfMethodCallIgnored
+            temporary.delete();
+            throw error;
+        } catch (Exception error) {
+            //noinspection ResultOfMethodCallIgnored
+            temporary.delete();
+            throw new MergeException("合并结果写不进去：" + error.getMessage(), error);
+        }
+    }
+
+    // ------------------------------------------------------------------ 写出
+
+    private static final class Target {
+        private final Map<Integer, Obj> objects = new TreeMap<>();
+        private final int pagesId;
+        private final int catalogId;
+        private final List<Integer> pageIds = new ArrayList<>();
+        private int nextId = 1;
+
+        Target() {
+            pagesId = alloc();
+            catalogId = alloc();
+            objects.put(pagesId, PNull.I);
+            objects.put(catalogId, PNull.I);
+        }
+
+        int alloc() {
+            return nextId++;
+        }
+
+        void put(int id, Obj object) {
+            objects.put(id, object == null ? PNull.I : object);
+        }
+
+        void add(Doc doc, List<Page> pages) throws MergeException {
+            doc.memo.clear();
+            for (Page page : pages) {
+                int pageId = alloc();
+                doc.memo.put(page.objNum, pageId);
+                objects.put(pageId, PNull.I);
+                PDict out = new PDict();
+                out.put("Type", new PName("Page"));
+                out.put("Parent", new PRef(pagesId));
+                out.put("MediaBox", copyOr(doc, page.mediaBox, defaultBox()));
+                Obj crop = page.cropBox;
+                if (crop != null) {
+                    out.put("CropBox", copyOr(doc, crop, null));
+                }
+                if (page.rotate != null) {
+                    out.put("Rotate", copyOr(doc, page.rotate, null));
+                }
+                out.put("Resources", copyOr(doc, page.resources, new PDict()));
+                if (page.contents != null) {
+                    out.put("Contents", copyOr(doc, page.contents, null));
+                } else {
+                    out.put("Contents", emptyStream());
+                }
+                if (page.group != null) {
+                    out.put("Group", copyOr(doc, page.group, null));
+                }
+                if (page.userUnit != null) {
+                    out.put("UserUnit", copyOr(doc, page.userUnit, null));
+                }
+                objects.put(pageId, out);
+                pageIds.add(pageId);
+            }
+        }
+
+        private Obj copyOr(Doc doc, Obj source, Obj fallback) throws MergeException {
+            return source == null ? fallback : doc.copy(source, this);
+        }
+
+        private static Obj defaultBox() {
+            PArray box = new PArray();
+            box.items.add(new PNumber("0"));
+            box.items.add(new PNumber("0"));
+            box.items.add(new PNumber("612"));
+            box.items.add(new PNumber("792"));
+            return box;
+        }
+
+        private static Obj emptyStream() {
+            return new PStream(new PDict(), new byte[0]);
+        }
+
+        byte[] write() throws MergeException {
+            if (pageIds.isEmpty()) {
+                throw new MergeException("没有页面");
+            }
+            PArray kids = new PArray();
+            for (int id : pageIds) {
+                kids.items.add(new PRef(id));
+            }
+            PDict pages = new PDict();
+            pages.put("Type", new PName("Pages"));
+            pages.put("Kids", kids);
+            pages.put("Count", new PNumber(String.valueOf(pageIds.size())));
+            objects.put(pagesId, pages);
+
+            PDict catalog = new PDict();
+            catalog.put("Type", new PName("Catalog"));
+            catalog.put("Pages", new PRef(pagesId));
+            PDict viewer = new PDict();
+            viewer.put("PrintScaling", new PName("AppDefault"));
+            catalog.put("ViewerPreferences", viewer);
+            objects.put(catalogId, catalog);
+
+            int infoId = alloc();
+            PDict info = new PDict();
+            info.put("Producer", new PString("Zhimei Print".getBytes(StandardCharsets.US_ASCII)));
+            info.put("Creator", new PString("Zhimei Print".getBytes(StandardCharsets.US_ASCII)));
+            info.put("CreationDate", new PString(pdfDate(System.currentTimeMillis())
+                    .getBytes(StandardCharsets.US_ASCII)));
+            objects.put(infoId, info);
+
+            ByteArrayOutputStream out = new ByteArrayOutputStream(256 * 1024);
+            writeAscii(out, "%PDF-1.7\n");
+            out.write('%');
+            out.write(0xE2);
+            out.write(0xE3);
+            out.write(0xCF);
+            out.write(0xD3);
+            out.write('\n');
+
+            // 对象号从 1 连续分配；offsets[0] 留给 free 项。
+            int maxId = nextId - 1;
+            long[] offsets = new long[maxId + 1];
+            for (int id = 1; id <= maxId; id++) {
+                Obj object = objects.get(id);
+                if (object == null) {
+                    object = PNull.I;
+                }
+                offsets[id] = out.size();
+                writeAscii(out, id + " 0 obj\n");
+                writeObject(out, object);
+                writeAscii(out, "\nendobj\n");
+            }
+            long xref = out.size();
+            writeAscii(out, "xref\n0 " + (maxId + 1) + "\n");
+            writeAscii(out, "0000000000 65535 f \n");
+            for (int id = 1; id <= maxId; id++) {
+                writeAscii(out, pad10(offsets[id]) + " 00000 n \n");
+            }
+            ByteArrayOutputStream trailer = new ByteArrayOutputStream();
+            writeAscii(trailer, "trailer\n<< /Size " + (maxId + 1)
+                    + " /Root " + catalogId + " 0 R /Info " + infoId + " 0 R");
+            byte[] id = randomId();
+            writeAscii(trailer, " /ID [<" + hex(id) + "><" + hex(id) + ">] >>\nstartxref\n"
+                    + xref + "\n%%EOF\n");
+            out.write(trailer.toByteArray(), 0, trailer.size());
+            return out.toByteArray();
+        }
+
+        private static String pad10(long value) {
+            String text = Long.toString(value);
+            StringBuilder out = new StringBuilder(10);
+            for (int i = text.length(); i < 10; i++) {
+                out.append('0');
+            }
+            return out.append(text).toString();
+        }
+
+        private static byte[] randomId() {
+            byte[] id = new byte[16];
+            new java.security.SecureRandom().nextBytes(id);
+            return id;
+        }
+    }
+
+    private static void writeObject(ByteArrayOutputStream out, Obj object) throws MergeException {
+        if (object instanceof PStream) {
+            PStream stream = (PStream) object;
+            PDict dict = new PDict();
+            for (Map.Entry<String, Obj> entry : stream.dict.map.entrySet()) {
+                if (!"Length".equals(entry.getKey())) {
+                    dict.map.put(entry.getKey(), entry.getValue());
+                }
+            }
+            dict.put("Length", new PNumber(String.valueOf(stream.data.length)));
+            writeDict(out, dict);
+            writeAscii(out, "\nstream\n");
+            out.write(stream.data, 0, stream.data.length);
+            writeAscii(out, "\nendstream");
+            return;
+        }
+        if (object instanceof PDict) {
+            writeDict(out, (PDict) object);
+        } else if (object instanceof PArray) {
+            writeArray(out, (PArray) object);
+        } else if (object instanceof PName) {
+            writeName(out, ((PName) object).name);
+        } else if (object instanceof PString) {
+            writeAscii(out, "<" + hex(((PString) object).bytes) + ">");
+        } else if (object instanceof PRef) {
+            writeAscii(out, ((PRef) object).num + " 0 R");
+        } else if (object instanceof PNumber) {
+            writeAscii(out, ((PNumber) object).raw);
+        } else if (object instanceof PBool) {
+            writeAscii(out, ((PBool) object).value ? "true" : "false");
+        } else {
+            writeAscii(out, "null");
+        }
+    }
+
+    private static void writeDict(ByteArrayOutputStream out, PDict dict) throws MergeException {
+        writeAscii(out, "<<");
+        for (Map.Entry<String, Obj> entry : dict.map.entrySet()) {
+            writeName(out, entry.getKey());
+            writeAscii(out, " ");
+            writeObject(out, entry.getValue() == null ? PNull.I : entry.getValue());
+            writeAscii(out, " ");
+        }
+        writeAscii(out, ">>");
+    }
+
+    private static void writeArray(ByteArrayOutputStream out, PArray array) throws MergeException {
+        writeAscii(out, "[");
+        for (int i = 0; i < array.items.size(); i++) {
+            if (i > 0) {
+                writeAscii(out, " ");
+            }
+            writeObject(out, array.items.get(i));
+        }
+        writeAscii(out, "]");
+    }
+
+    private static void writeName(ByteArrayOutputStream out, String name) {
+        out.write('/');
+        byte[] raw = name.getBytes(StandardCharsets.ISO_8859_1);
+        for (byte value : raw) {
+            int c = value & 0xFF;
+            if (c < 33 || c > 126 || c == '#' || c == '(' || c == ')' || c == '<'
+                    || c == '>' || c == '[' || c == ']' || c == '{' || c == '}'
+                    || c == '/' || c == '%') {
+                out.write('#');
+                out.write(HEX[c >>> 4]);
+                out.write(HEX[c & 15]);
+            } else {
+                out.write(c);
+            }
+        }
+    }
+
+    private static void writeAscii(ByteArrayOutputStream out, String text) {
+        byte[] bytes = text.getBytes(StandardCharsets.US_ASCII);
+        out.write(bytes, 0, bytes.length);
+    }
+
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
+
+    private static String hex(byte[] bytes) {
+        StringBuilder text = new StringBuilder(bytes.length * 2);
+        for (byte value : bytes) {
+            int c = value & 0xFF;
+            text.append(HEX[c >>> 4]).append(HEX[c & 15]);
+        }
+        return text.toString();
+    }
+
+    private static String pdfDate(long millis) {
+        java.text.SimpleDateFormat format =
+                new java.text.SimpleDateFormat("'D:'yyyyMMddHHmmss", Locale.CHINA);
+        format.setTimeZone(java.util.TimeZone.getTimeZone("Asia/Shanghai"));
+        return format.format(new java.util.Date(millis)) + "+08'00'";
+    }
+
+    // ------------------------------------------------------------------ 对象模型
+
+    private interface Obj {
+    }
+
+    private static final class PNull implements Obj {
+        static final PNull I = new PNull();
+    }
+
+    private static final class PBool implements Obj {
+        final boolean value;
+
+        PBool(boolean value) {
+            this.value = value;
+        }
+    }
+
+    private static final class PNumber implements Obj {
+        final String raw;
+
+        PNumber(String raw) {
+            this.raw = raw;
+        }
+
+        long asLong() throws MergeException {
+            try {
+                return Long.parseLong(raw);
+            } catch (Exception error) {
+                try {
+                    double value = Double.parseDouble(raw);
+                    if (!Double.isFinite(value)) {
+                        throw new NumberFormatException();
+                    }
+                    return (long) value;
+                } catch (Exception ignored) {
+                    throw new MergeException("数字格式无效：" + raw);
+                }
+            }
+        }
+
+    }
+
+    private static final class PString implements Obj {
+        final byte[] bytes;
+
+        PString(byte[] bytes) {
+            this.bytes = bytes;
+        }
+    }
+
+    private static final class PName implements Obj {
+        final String name;
+
+        PName(String name) {
+            this.name = name;
+        }
+    }
+
+    private static final class PArray implements Obj {
+        final List<Obj> items = new ArrayList<>();
+    }
+
+    private static final class PDict implements Obj {
+        final LinkedHashMap<String, Obj> map = new LinkedHashMap<>();
+
+        Obj get(String key) {
+            return map.get(key);
+        }
+
+        void put(String key, Obj value) {
+            map.put(key, value);
+        }
+    }
+
+    private static final class PRef implements Obj {
+        final int num;
+
+        PRef(int num) {
+            this.num = num;
+        }
+    }
+
+    private static final class PStream implements Obj {
+        final PDict dict;
+        final byte[] data;
+
+        PStream(PDict dict, byte[] data) {
+            this.dict = dict;
+            this.data = data;
+        }
+    }
+
+    // ------------------------------------------------------------------ 解析
+
+    private static final class Doc {
+        final byte[] bytes;
+        final Map<Integer, Obj> objects = new HashMap<>();
+        final Map<Integer, KRef> compressed = new HashMap<>();
+        final Map<Integer, Integer> memo = new HashMap<>();
+        PDict trailer = new PDict();
+        int rootNum;
+        boolean encrypted;
+        private List<Page> pages;
+
+        Doc(byte[] bytes) {
+            this.bytes = bytes;
+        }
+
+        static Doc parse(byte[] bytes) throws MergeException {
+            if (bytes.length < 16 || !startsWith(bytes, "%PDF-")) {
+                throw new MergeException("不是 PDF 文件");
+            }
+            Doc doc = new Doc(bytes);
+            boolean xrefOk = false;
+            try {
+                doc.readXref();
+                xrefOk = doc.rootNum > 0 ? doc.objects.containsKey(doc.rootNum)
+                        : !doc.objects.isEmpty();
+            } catch (Exception ignored) {
+                xrefOk = false;
+            }
+            if (!xrefOk) {
+                doc.scanObjects();
+            }
+            if (doc.rootNum <= 0) {
+                doc.rootNum = doc.findCatalog();
+            }
+            if (doc.rootNum <= 0) {
+                throw new MergeException("找不到 PDF 目录");
+            }
+            if (doc.trailer.get("Encrypt") != null) {
+                doc.encrypted = true;
+            }
+            return doc;
+        }
+
+        List<Page> pages() throws MergeException {
+            if (pages != null) {
+                return pages;
+            }
+            Obj root = resolve(new PRef(rootNum));
+            if (!(root instanceof PDict)) {
+                throw new MergeException("目录对象损坏");
+            }
+            Obj pagesRef = ((PDict) root).get("Pages");
+            if (pagesRef == null) {
+                throw new MergeException("目录里没有页面树");
+            }
+            List<Page> out = new ArrayList<>();
+            Inherit inherit = new Inherit();
+            Set<Integer> seen = new HashSet<>();
+            walk(pagesRef, inherit, seen, out, 0);
+            if (out.size() > MAX_PAGES) {
+                throw new MergeException("PDF 页数过多");
+            }
+            pages = out;
+            return out;
+        }
+
+        private void walk(Obj nodeRef, Inherit inherited, Set<Integer> seen,
+                          List<Page> out, int depth) throws MergeException {
+            if (depth > 64) {
+                throw new MergeException("页面树太深");
+            }
+            int objNum = nodeRef instanceof PRef ? ((PRef) nodeRef).num : 0;
+            if (objNum > 0 && !seen.add(objNum)) {
+                throw new MergeException("页面树有环");
+            }
+            Obj nodeObj = resolve(nodeRef);
+            if (!(nodeObj instanceof PDict)) {
+                return;
+            }
+            PDict node = (PDict) nodeObj;
+            Inherit current = inherited.copy();
+            current.take(this, node);
+
+            Obj kidsObj = node.get("Kids");
+            if (kidsObj != null) {
+                Obj kids = resolve(kidsObj);
+                if (!(kids instanceof PArray)) {
+                    throw new MergeException("Pages 的 Kids 不是数组");
+                }
+                for (Obj kid : ((PArray) kids).items) {
+                    walk(kid, current, seen, out, depth + 1);
+                }
+                return;
+            }
+            if (!isPage(node)) {
+                return;
+            }
+            Page page = new Page(objNum, node, current);
+            out.add(page);
+        }
+
+        private static boolean isPage(PDict node) throws MergeException {
+            Obj type = node.get("Type");
+            if (type instanceof PName) {
+                return "Page".equals(((PName) type).name);
+            }
+            return node.get("Contents") != null || node.get("MediaBox") != null;
+        }
+
+        Obj resolve(Obj object) throws MergeException {
+            Obj current = object;
+            for (int i = 0; i < 64 && current instanceof PRef; i++) {
+                int num = ((PRef) current).num;
+                current = objects.get(num);
+                if (current == null) {
+                    throw new MergeException("缺少对象 " + num);
+                }
+            }
+            if (current instanceof PRef) {
+                throw new MergeException("对象引用层级过深");
+            }
+            return current;
+        }
+
+        PDict resolveDict(Obj object) throws MergeException {
+            Obj value = resolve(object);
+            if (!(value instanceof PDict)) {
+                throw new MergeException("需要字典");
+            }
+            return (PDict) value;
+        }
+
+        Obj copy(Obj source, Target target) throws MergeException {
+            if (source == null) {
+                return PNull.I;
+            }
+            if (source instanceof PRef) {
+                int old = ((PRef) source).num;
+                Integer mapped = memo.get(old);
+                if (mapped != null) {
+                    return new PRef(mapped);
+                }
+                Obj original = objects.get(old);
+                if (original == null) {
+                    throw new MergeException("缺少对象 " + old);
+                }
+                int id = target.alloc();
+                memo.put(old, id);
+                target.put(id, PNull.I);
+                target.put(id, copy(original, target));
+                return new PRef(id);
+            }
+            if (source instanceof PArray) {
+                PArray out = new PArray();
+                for (Obj item : ((PArray) source).items) {
+                    out.items.add(copy(item, target));
+                }
+                return out;
+            }
+            if (source instanceof PDict) {
+                PDict out = new PDict();
+                for (Map.Entry<String, Obj> entry : ((PDict) source).map.entrySet()) {
+                    String key = entry.getKey();
+                    if ("Parent".equals(key)) {
+                        continue;
+                    }
+                    out.map.put(key, copy(entry.getValue(), target));
+                }
+                return out;
+            }
+            if (source instanceof PStream) {
+                PStream stream = (PStream) source;
+                if (stream.dict.get("F") != null) {
+                    throw new MergeException("PDF 引用了外部文件，无法合并");
+                }
+                PDict dict = new PDict();
+                for (Map.Entry<String, Obj> entry : stream.dict.map.entrySet()) {
+                    String key = entry.getKey();
+                    if ("Parent".equals(key) || "Length".equals(key)
+                            || "F".equals(key) || "FFilter".equals(key)
+                            || "FDecodeParms".equals(key)) {
+                        continue;
+                    }
+                    dict.map.put(key, copy(entry.getValue(), target));
+                }
+                return new PStream(dict, stream.data);
+            }
+            return source;
+        }
+
+        private void readXref() throws MergeException {
+            int start = findStartXref();
+            if (start < 0) {
+                throw new MergeException("没有 startxref");
+            }
+            Set<Long> visited = new HashSet<>();
+            readXrefAt(start, visited, 0);
+            if (trailer.get("Root") == null) {
+                return;
+            }
+            Obj root = trailer.get("Root");
+            if (root instanceof PRef) {
+                rootNum = ((PRef) root).num;
+            }
+            loadObjects();
+        }
+
+        private int findStartXref() {
+            int from = bytes.length - 1;
+            while (from > 0) {
+                int index = indexOf(bytes, "startxref", 0, from + 9);
+                if (index < 0) {
+                    return -1;
+                }
+                Cursor cursor = new Cursor(bytes, index + 9);
+                try {
+                    cursor.skip();
+                    return (int) cursor.readLong();
+                } catch (Exception ignored) {
+                    from = index - 1;
+                }
+            }
+            return -1;
+        }
+
+        private void readXrefAt(long offset, Set<Long> visited, int depth) throws MergeException {
+            if (offset <= 0 || offset >= bytes.length || depth > 16 || !visited.add(offset)) {
+                return;
+            }
+            Cursor cursor = new Cursor(bytes, (int) offset);
+            cursor.skip();
+            if (cursor.startsWith("xref")) {
+                cursor.pos += 4;
+                cursor.skip();
+                while (!cursor.startsWith("trailer")) {
+                    long start = cursor.readLong();
+                    long count = cursor.readLong();
+                    if (start < 0 || count < 0 || count > 1_000_000) {
+                        throw new MergeException("xref 子段无效");
+                    }
+                    for (long i = 0; i < count; i++) {
+                        cursor.skip();
+                        long entryOffset = cursor.readLong();
+                        cursor.skip();
+                        int gen = (int) cursor.readLong();
+                        cursor.skip();
+                        char type = (char) cursor.readByte();
+                        int num = (int) (start + i);
+                        // 空条目可能只是混合 xref 的占位；不要挡住 xref 流里的
+                        // 压缩对象条目，也不要记住真正的 free 对象。
+                        if (type == 'n' && entryOffset > 0) {
+                            if (!xrefEntries.containsKey(num)) {
+                                xrefEntries.put(num, new XrefEntry(1,
+                                        entryOffset, gen, 0, 0));
+                            }
+                        }
+                    }
+                    cursor.skip();
+                }
+                cursor.pos += "trailer".length();
+                cursor.skip();
+                PDict tableTrailer = cursor.readDict();
+                mergeTrailer(tableTrailer);
+                if (tableTrailer.get("Encrypt") != null) {
+                    encrypted = true;
+                }
+                Obj xrefStm = tableTrailer.get("XRefStm");
+                if (xrefStm instanceof PNumber) {
+                    readXrefAt(((PNumber) xrefStm).asLong(), visited, depth + 1);
+                }
+                Obj prev = tableTrailer.get("Prev");
+                if (prev instanceof PNumber) {
+                    readXrefAt(((PNumber) prev).asLong(), visited, depth + 1);
+                }
+                return;
+            }
+
+            // xref 流：对象头 + 流字典里的 /W /Index。
+            Indirect indirect = parseIndirectAt((int) offset);
+            if (!(indirect.object instanceof PStream)) {
+                throw new MergeException("xref 不是流");
+            }
+            PStream stream = (PStream) indirect.object;
+            PDict dict = stream.dict;
+            Obj type = dict.get("Type");
+            if (!(type instanceof PName) || !"XRef".equals(((PName) type).name)) {
+                throw new MergeException("xref 流类型不对");
+            }
+            mergeTrailer(dict);
+            if (dict.get("Encrypt") != null) {
+                encrypted = true;
+            }
+            readXrefStream(stream);
+            Obj prev = dict.get("Prev");
+            if (prev instanceof PNumber) {
+                readXrefAt(((PNumber) prev).asLong(), visited, depth + 1);
+            }
+        }
+
+        private final Map<Integer, XrefEntry> xrefEntries = new HashMap<>();
+
+        private void readXrefStream(PStream stream) throws MergeException {
+            PDict dict = stream.dict;
+            Obj sizeObj = dict.get("Size");
+            if (!(sizeObj instanceof PNumber)) {
+                throw new MergeException("xref 流缺少 Size");
+            }
+            int size = (int) ((PNumber) sizeObj).asLong();
+            if (size < 0 || size > MAX_OBJECTS_PER_DOC) {
+                throw new MergeException("xref 流 Size 太大");
+            }
+            Obj widthsObj = dict.get("W");
+            if (!(widthsObj instanceof PArray) || ((PArray) widthsObj).items.size() < 3) {
+                throw new MergeException("xref 流缺少 W");
+            }
+            int[] widths = new int[3];
+            for (int i = 0; i < 3; i++) {
+                Obj item = ((PArray) widthsObj).items.get(i);
+                if (!(item instanceof PNumber)) {
+                    throw new MergeException("xref 流 W 无效");
+                }
+                widths[i] = (int) ((PNumber) item).asLong();
+                if (widths[i] < 0 || widths[i] > 8) {
+                    throw new MergeException("xref 流 W 太大");
+                }
+            }
+            List<int[]> ranges = new ArrayList<>();
+            Obj indexObj = dict.get("Index");
+            if (indexObj instanceof PArray) {
+                PArray index = (PArray) indexObj;
+                for (int i = 0; i + 1 < index.items.size(); i += 2) {
+                    Obj start = index.items.get(i);
+                    Obj count = index.items.get(i + 1);
+                    if (!(start instanceof PNumber) || !(count instanceof PNumber)) {
+                        throw new MergeException("xref 流 Index 无效");
+                    }
+                    long rangeStart = ((PNumber) start).asLong();
+                    long rangeCount = ((PNumber) count).asLong();
+                    if (rangeStart < 0 || rangeCount < 0
+                            || rangeStart + rangeCount > MAX_OBJECTS_PER_DOC) {
+                        throw new MergeException("xref 流 Index 无效");
+                    }
+                    ranges.add(new int[]{(int) rangeStart, (int) rangeCount});
+                }
+            } else {
+                ranges.add(new int[]{0, size});
+            }
+            byte[] data = decode(stream);
+            int rowBytes = widths[0] + widths[1] + widths[2];
+            if (rowBytes <= 0) {
+                throw new MergeException("xref 流行宽无效");
+            }
+            int pos = 0;
+            for (int[] range : ranges) {
+                for (int i = 0; i < range[1]; i++) {
+                    if (pos + rowBytes > data.length) {
+                        throw new MergeException("xref 流数据不完整");
+                    }
+                    long field0 = readField(data, pos, widths[0]);
+                    pos += widths[0];
+                    long field1 = readField(data, pos, widths[1]);
+                    pos += widths[1];
+                    long field2 = readField(data, pos, widths[2]);
+                    pos += widths[2];
+                    int type = widths[0] == 0 ? 1 : (int) field0;
+                    int num = range[0] + i;
+                    if (xrefEntries.containsKey(num)) {
+                        continue;
+                    }
+                    if (type == 1 && field1 > 0) {
+                        xrefEntries.put(num, new XrefEntry(1, field1, 0, 0, 0));
+                    } else if (type == 2) {
+                        xrefEntries.put(num, new XrefEntry(2, 0, 0,
+                                (int) field1, (int) field2));
+                    }
+                }
+            }
+        }
+
+        private static long readField(byte[] data, int offset, int width) {
+            long value = 0;
+            for (int i = 0; i < width; i++) {
+                value = (value << 8) | (data[offset + i] & 0xFF);
+            }
+            return value;
+        }
+
+        private void mergeTrailer(PDict source) {
+            for (Map.Entry<String, Obj> entry : source.map.entrySet()) {
+                if (!trailer.map.containsKey(entry.getKey())) {
+                    trailer.map.put(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+
+        private void loadObjects() throws MergeException {
+            // 先读未压缩对象，再解对象流；对象流本身一定是未压缩条目。
+            for (Map.Entry<Integer, XrefEntry> entry : xrefEntries.entrySet()) {
+                XrefEntry xref = entry.getValue();
+                if (xref.type != 1) {
+                    continue;
+                }
+                if (xref.offset <= 0 || xref.offset >= bytes.length) {
+                    throw new MergeException("xref 偏移无效");
+                }
+                Indirect indirect = parseIndirectAt((int) xref.offset);
+                if (indirect.num != entry.getKey()) {
+                    throw new MergeException("xref 对象号不一致");
+                }
+                objects.put(indirect.num, indirect.object);
+                if (objects.size() > MAX_OBJECTS_PER_DOC) {
+                    throw new MergeException("对象太多");
+                }
+            }
+            for (Map.Entry<Integer, XrefEntry> entry : xrefEntries.entrySet()) {
+                if (entry.getValue().type == 2) {
+                    compressed.put(entry.getKey(), new KRef(entry.getValue().stream,
+                            entry.getValue().index));
+                }
+            }
+            Set<Integer> loadedStreams = new HashSet<>();
+            for (KRef ref : compressed.values()) {
+                loadObjectStream(ref.stream, loadedStreams, 0);
+            }
+            for (Map.Entry<Integer, KRef> entry : compressed.entrySet()) {
+                if (!objects.containsKey(entry.getKey())) {
+                    throw new MergeException("对象流里缺少对象 " + entry.getKey());
+                }
+            }
+        }
+
+        private void loadObjectStream(int streamNum, Set<Integer> loaded, int depth)
+                throws MergeException {
+            if (depth > 8 || !loaded.add(streamNum)) {
+                return;
+            }
+            Obj object = objects.get(streamNum);
+            if (object == null) {
+                throw new MergeException("缺少对象流 " + streamNum);
+            }
+            if (!(object instanceof PStream)) {
+                throw new MergeException("对象流不是流");
+            }
+            PStream stream = (PStream) object;
+            Obj nObj = stream.dict.get("N");
+            Obj firstObj = stream.dict.get("First");
+            if (!(nObj instanceof PNumber) || !(firstObj instanceof PNumber)) {
+                throw new MergeException("对象流缺少 N/First");
+            }
+            int count = (int) ((PNumber) nObj).asLong();
+            int first = (int) ((PNumber) firstObj).asLong();
+            if (count < 0 || count > MAX_OBJECTS_PER_DOC || first <= 0) {
+                throw new MergeException("对象流参数无效");
+            }
+            byte[] data = decode(stream);
+            Cursor header = new Cursor(data);
+            int[] nums = new int[count];
+            int[] offsets = new int[count];
+            for (int i = 0; i < count; i++) {
+                header.skip();
+                nums[i] = (int) header.readLong();
+                header.skip();
+                offsets[i] = (int) header.readLong();
+            }
+            for (int i = 0; i < count; i++) {
+                int pos = first + offsets[i];
+                if (pos < 0 || pos >= data.length) {
+                    throw new MergeException("对象流偏移无效");
+                }
+                Cursor cursor = new Cursor(data, pos);
+                Obj value = cursor.readObject();
+                if (!objects.containsKey(nums[i])) {
+                    objects.put(nums[i], value);
+                }
+            }
+        }
+
+        private int findCatalog() {
+            int found = 0;
+            for (Map.Entry<Integer, Obj> entry : objects.entrySet()) {
+                if (entry.getValue() instanceof PDict) {
+                    Obj type = ((PDict) entry.getValue()).get("Type");
+                    if (type instanceof PName && "Catalog".equals(((PName) type).name)) {
+                        found = entry.getKey();
+                    }
+                }
+            }
+            return found;
+        }
+
+        private void scanObjects() throws MergeException {
+            objects.clear();
+            compressed.clear();
+            encrypted = false;
+            rootNum = 0;
+            int pos = 0;
+            int guard = 0;
+            while (pos < bytes.length) {
+                int hit = indexOf(bytes, "obj", pos, bytes.length);
+                if (hit < 0) {
+                    break;
+                }
+                if (++guard > MAX_OBJECTS_PER_DOC * 8) {
+                    throw new MergeException("对象扫描次数过多");
+                }
+                int start = backtrackObjectHeader(hit);
+                if (start >= 0) {
+                    try {
+                        Indirect indirect = parseIndirectAt(start);
+                        objects.put(indirect.num, indirect.object);
+                        pos = Math.max(hit + 3, indirect.end);
+                        continue;
+                    } catch (Exception ignored) {
+                        // 流里可能正好出现 "obj"；继续往后找。
+                    }
+                }
+                pos = hit + 3;
+            }
+            trailer = new PDict();
+            int lastTrailer = lastIndexOf(bytes, "trailer");
+            if (lastTrailer >= 0) {
+                try {
+                    Cursor cursor = new Cursor(bytes, lastTrailer + 7);
+                    cursor.skip();
+                    mergeTrailer(cursor.readDict());
+                    Obj root = trailer.get("Root");
+                    if (root instanceof PRef) {
+                        rootNum = ((PRef) root).num;
+                    }
+                    if (trailer.get("Encrypt") != null) {
+                        encrypted = true;
+                    }
+                } catch (Exception ignored) {
+                    // 扫描到的对象里还能找 Catalog。
+                }
+            }
+            if (rootNum <= 0) {
+                rootNum = findCatalog();
+            }
+            if (objects.isEmpty()) {
+                throw new MergeException("PDF 对象读不出来");
+            }
+        }
+
+        private int backtrackObjectHeader(int objPos) {
+            int p = objPos - 1;
+            while (p >= 0 && isSpace(bytes[p])) {
+                p--;
+            }
+            int genEnd = p + 1;
+            while (p >= 0 && isDigit(bytes[p])) {
+                p--;
+            }
+            if (p == genEnd - 1) {
+                return -1;
+            }
+            while (p >= 0 && isSpace(bytes[p])) {
+                p--;
+            }
+            int numEnd = p + 1;
+            while (p >= 0 && isDigit(bytes[p])) {
+                p--;
+            }
+            if (p == numEnd - 1 || (p >= 0 && !isDelimiter(bytes[p]) && !isSpace(bytes[p]))) {
+                return -1;
+            }
+            return p + 1;
+        }
+
+        private Indirect parseIndirectAt(int offset) throws MergeException {
+            Cursor cursor = new Cursor(bytes, offset);
+            cursor.skip();
+            int num = (int) cursor.readLong();
+            cursor.skip();
+            cursor.readLong(); // generation
+            cursor.skip();
+            if (!cursor.startsWith("obj")) {
+                throw new MergeException("不是对象头");
+            }
+            cursor.pos += 3;
+            cursor.skip();
+            Obj object = cursor.readObject();
+            cursor.skip();
+            if (object instanceof PDict && cursor.startsWith("stream")) {
+                object = cursor.readStream((PDict) object);
+            }
+            cursor.skip();
+            if (cursor.startsWith("endobj")) {
+                cursor.pos += 6;
+            }
+            return new Indirect(num, object, cursor.pos);
+        }
+
+        private byte[] decode(PStream stream) throws MergeException {
+            Obj filterObj = stream.dict.get("Filter");
+            Obj parmsObj = stream.dict.get("DecodeParms");
+            List<String> filters = new ArrayList<>();
+            if (filterObj != null) {
+                Obj resolved = resolve(filterObj);
+                if (resolved instanceof PName) {
+                    filters.add(((PName) resolved).name);
+                } else if (resolved instanceof PArray) {
+                    for (Obj item : ((PArray) resolved).items) {
+                        Obj value = resolve(item);
+                        if (!(value instanceof PName)) {
+                            throw new MergeException("过滤器数组无效");
+                        }
+                        filters.add(((PName) value).name);
+                    }
+                } else {
+                    throw new MergeException("过滤器无效");
+                }
+            }
+            List<Obj> parms = new ArrayList<>();
+            if (parmsObj != null) {
+                Obj resolved = resolve(parmsObj);
+                if (resolved instanceof PArray) {
+                    for (Obj item : ((PArray) resolved).items) {
+                        parms.add(resolve(item));
+                    }
+                } else if (resolved instanceof PDict) {
+                    parms.add(resolved);
+                }
+            }
+            if (filters.isEmpty()) {
+                return stream.data;
+            }
+            byte[] data = stream.data;
+            for (int i = 0; i < filters.size(); i++) {
+                String filter = filters.get(i);
+                PDict parm = i < parms.size() && parms.get(i) instanceof PDict
+                        ? (PDict) parms.get(i) : null;
+                if ("FlateDecode".equals(filter) || "Fl".equals(filter)) {
+                    data = inflate(data);
+                    data = unpredict(data, parm);
+                } else if ("ASCIIHexDecode".equals(filter) || "AHx".equals(filter)) {
+                    data = asciiHex(data);
+                } else if ("ASCII85Decode".equals(filter) || "A85".equals(filter)) {
+                    data = ascii85(data);
+                } else if ("RunLengthDecode".equals(filter) || "RL".equals(filter)) {
+                    data = runLength(data);
+                } else {
+                    throw new MergeException("不支持的 PDF 过滤器：" + filter);
+                }
+            }
+            return data;
+        }
+
+        private static byte[] inflate(byte[] data) throws MergeException {
+            Inflater inflater = new Inflater();
+            inflater.setInput(data);
+            ByteArrayOutputStream out = new ByteArrayOutputStream(
+                    Math.max(64, data.length * 3));
+            byte[] buffer = new byte[16 * 1024];
+            try {
+                while (!inflater.finished()) {
+                    int count = inflater.inflate(buffer);
+                    if (count == 0) {
+                        if (inflater.needsInput() || inflater.needsDictionary()) {
+                            break;
+                        }
+                    } else {
+                        out.write(buffer, 0, count);
+                    }
+                }
+            } catch (Exception error) {
+                throw new MergeException("Flate 解压失败：" + error.getMessage(), error);
+            } finally {
+                inflater.end();
+            }
+            return out.toByteArray();
+        }
+
+        private static byte[] unpredict(byte[] data, PDict parms) throws MergeException {
+            if (parms == null) {
+                return data;
+            }
+            long predictor = number(parms.get("Predictor"), 1);
+            if (predictor <= 1) {
+                return data;
+            }
+            int colors = (int) number(parms.get("Colors"), 1);
+            int bits = (int) number(parms.get("BitsPerComponent"), 8);
+            int columns = (int) number(parms.get("Columns"), 1);
+            if (colors <= 0 || colors > 32 || columns <= 0 || columns > 1_000_000
+                    || (bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16)
+                    || predictor > 15) {
+                throw new MergeException("预测器参数无效");
+            }
+            int rowBytes = (colors * columns * bits + 7) / 8;
+            int bytesPerPixel = Math.max(1, (colors * bits + 7) / 8);
+            if (predictor == 2) {
+                if (bits != 8) {
+                    throw new MergeException("不支持该 TIFF 预测器位深");
+                }
+                byte[] out = data.clone();
+                for (int row = 0; row + rowBytes <= out.length; row += rowBytes) {
+                    for (int i = bytesPerPixel; i < rowBytes; i++) {
+                        out[row + i] = (byte) (out[row + i] + out[row + i - bytesPerPixel]);
+                    }
+                }
+                return out;
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream(data.length);
+            byte[] previous = new byte[rowBytes];
+            int pos = 0;
+            while (pos < data.length) {
+                int filter = data[pos++] & 0xFF;
+                if (pos + rowBytes > data.length) {
+                    throw new MergeException("预测器数据不完整");
+                }
+                byte[] row = new byte[rowBytes];
+                System.arraycopy(data, pos, row, 0, rowBytes);
+                pos += rowBytes;
+                for (int i = 0; i < rowBytes; i++) {
+                    int left = i >= bytesPerPixel ? row[i - bytesPerPixel] & 0xFF : 0;
+                    int up = previous[i] & 0xFF;
+                    int upLeft = i >= bytesPerPixel ? previous[i - bytesPerPixel] & 0xFF : 0;
+                    int raw = row[i] & 0xFF;
+                    switch (filter) {
+                        case 0:
+                            break;
+                        case 1:
+                            raw = (raw + left) & 0xFF;
+                            break;
+                        case 2:
+                            raw = (raw + up) & 0xFF;
+                            break;
+                        case 3:
+                            raw = (raw + ((left + up) >>> 1)) & 0xFF;
+                            break;
+                        case 4:
+                            raw = (raw + paeth(left, up, upLeft)) & 0xFF;
+                            break;
+                        default:
+                            throw new MergeException("未知 PNG 预测器");
+                    }
+                    row[i] = (byte) raw;
+                }
+                out.write(row, 0, rowBytes);
+                previous = row;
+            }
+            return out.toByteArray();
+        }
+
+        private static int paeth(int a, int b, int c) {
+            int p = a + b - c;
+            int pa = Math.abs(p - a);
+            int pb = Math.abs(p - b);
+            int pc = Math.abs(p - c);
+            if (pa <= pb && pa <= pc) {
+                return a;
+            }
+            return pb <= pc ? b : c;
+        }
+
+        private static long number(Obj value, long fallback) throws MergeException {
+            if (value instanceof PNumber) {
+                return ((PNumber) value).asLong();
+            }
+            return fallback;
+        }
+    }
+
+    private static final class Page {
+        final int objNum;
+        final Obj mediaBox;
+        final Obj cropBox;
+        final Obj rotate;
+        final Obj resources;
+        final Obj contents;
+        final Obj group;
+        final Obj userUnit;
+
+        Page(int objNum, PDict dict, Inherit inherit) throws MergeException {
+            this.objNum = objNum;
+            this.mediaBox = inherit.mediaBox;
+            this.cropBox = inherit.cropBox;
+            this.rotate = inherit.rotate;
+            this.resources = inherit.resources;
+            this.contents = dict.get("Contents");
+            this.group = dict.get("Group");
+            this.userUnit = dict.get("UserUnit");
+            if (mediaBox == null) {
+                throw new MergeException("页面缺少 MediaBox");
+            }
+        }
+    }
+
+    private static final class Inherit {
+        Obj mediaBox;
+        Obj cropBox;
+        Obj rotate;
+        Obj resources;
+
+        Inherit copy() {
+            Inherit out = new Inherit();
+            out.mediaBox = mediaBox;
+            out.cropBox = cropBox;
+            out.rotate = rotate;
+            out.resources = resources;
+            return out;
+        }
+
+        void take(Doc doc, PDict node) throws MergeException {
+            Obj value = node.get("MediaBox");
+            if (value != null) {
+                mediaBox = doc.resolve(value);
+            }
+            value = node.get("CropBox");
+            if (value != null) {
+                cropBox = doc.resolve(value);
+            }
+            value = node.get("Rotate");
+            if (value != null) {
+                rotate = doc.resolve(value);
+            }
+            value = node.get("Resources");
+            if (value != null) {
+                resources = doc.resolve(value);
+            }
+        }
+    }
+
+    private static final class XrefEntry {
+        final int type;
+        final long offset;
+        final int gen;
+        final int stream;
+        final int index;
+
+        XrefEntry(int type, long offset, int gen, int stream, int index) {
+            this.type = type;
+            this.offset = offset;
+            this.gen = gen;
+            this.stream = stream;
+            this.index = index;
+        }
+    }
+
+    private static final class KRef {
+        final int stream;
+        final int index;
+
+        KRef(int stream, int index) {
+            this.stream = stream;
+            this.index = index;
+        }
+    }
+
+    private static final class Indirect {
+        final int num;
+        final Obj object;
+        final int end;
+
+        Indirect(int num, Obj object, int end) {
+            this.num = num;
+            this.object = object;
+            this.end = end;
+        }
+    }
+
+    // ------------------------------------------------------------------ 词法
+
+    private static final class Cursor {
+        final byte[] bytes;
+        int pos;
+
+        Cursor(byte[] bytes) {
+            this(bytes, 0);
+        }
+
+        Cursor(byte[] bytes, int pos) {
+            this.bytes = bytes;
+            this.pos = pos;
+        }
+
+        void skip() {
+            while (pos < bytes.length) {
+                int c = bytes[pos] & 0xFF;
+                if (c == 0 || c == 9 || c == 10 || c == 12 || c == 13 || c == 32) {
+                    pos++;
+                } else if (c == '%') {
+                    pos++;
+                    while (pos < bytes.length && bytes[pos] != 10 && bytes[pos] != 13) {
+                        pos++;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+
+        boolean startsWith(String text) {
+            if (pos < 0 || pos + text.length() > bytes.length) {
+                return false;
+            }
+            for (int i = 0; i < text.length(); i++) {
+                if ((bytes[pos + i] & 0xFF) != text.charAt(i)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        int peek() {
+            return pos < bytes.length ? bytes[pos] & 0xFF : -1;
+        }
+
+        int readByte() throws MergeException {
+            if (pos >= bytes.length) {
+                throw new MergeException("PDF 意外结束");
+            }
+            return bytes[pos++] & 0xFF;
+        }
+
+        long readLong() throws MergeException {
+            skip();
+            int start = pos;
+            while (pos < bytes.length) {
+                int c = bytes[pos] & 0xFF;
+                if ((c >= '0' && c <= '9') || c == '+' || c == '-') {
+                    pos++;
+                } else {
+                    break;
+                }
+            }
+            if (pos == start) {
+                throw new MergeException("需要整数");
+            }
+            try {
+                return Long.parseLong(new String(bytes, start, pos - start,
+                        StandardCharsets.US_ASCII));
+            } catch (Exception error) {
+                throw new MergeException("整数格式无效");
+            }
+        }
+
+        Obj readObject() throws MergeException {
+            skip();
+            int c = peek();
+            if (c < 0) {
+                throw new MergeException("PDF 意外结束");
+            }
+            if (c == '/') {
+                return readName();
+            }
+            if (c == '(') {
+                return readLiteralString();
+            }
+            if (c == '<') {
+                if (pos + 1 < bytes.length && bytes[pos + 1] == '<') {
+                    return readDict();
+                }
+                return readHexString();
+            }
+            if (c == '[') {
+                return readArray();
+            }
+            if (c == ']' || c == '>' || c == ')' || c == '{' || c == '}') {
+                throw new MergeException("意外的分隔符");
+            }
+            String word = readWord();
+            if (word.isEmpty()) {
+                throw new MergeException("空对象");
+            }
+            if ("true".equals(word)) {
+                return new PBool(true);
+            }
+            if ("false".equals(word)) {
+                return new PBool(false);
+            }
+            if ("null".equals(word)) {
+                return PNull.I;
+            }
+            if (looksNumber(word)) {
+                int save = pos;
+                skip();
+                String second = readWord();
+                if (isInteger(word) && isInteger(second)) {
+                    skip();
+                    String third = readWord();
+                    if ("R".equals(third)) {
+                        return new PRef(parseInt(word));
+                    }
+                }
+                pos = save;
+                return new PNumber(word);
+            }
+            throw new MergeException("不认识的对象：" + word);
+        }
+
+        PDict readDict() throws MergeException {
+            skip();
+            if (!startsWith("<<")) {
+                throw new MergeException("需要 <<");
+            }
+            pos += 2;
+            PDict dict = new PDict();
+            while (true) {
+                skip();
+                if (startsWith(">>")) {
+                    pos += 2;
+                    return dict;
+                }
+                Obj key = readObject();
+                if (!(key instanceof PName)) {
+                    throw new MergeException("字典键不是名字");
+                }
+                Obj value = readObject();
+                dict.map.put(((PName) key).name, value);
+            }
+        }
+
+        PArray readArray() throws MergeException {
+            skip();
+            if (readByte() != '[') {
+                throw new MergeException("需要 [");
+            }
+            PArray array = new PArray();
+            while (true) {
+                skip();
+                if (peek() == ']') {
+                    pos++;
+                    return array;
+                }
+                array.items.add(readObject());
+            }
+        }
+
+        PName readName() throws MergeException {
+            if (readByte() != '/') {
+                throw new MergeException("需要 /");
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            while (pos < bytes.length) {
+                int c = bytes[pos] & 0xFF;
+                if (isSpace((byte) c) || isDelimiter((byte) c)) {
+                    break;
+                }
+                pos++;
+                if (c == '#') {
+                    if (pos + 1 < bytes.length
+                            && isHex(bytes[pos]) && isHex(bytes[pos + 1])) {
+                        int hi = hexValue(bytes[pos]);
+                        int lo = hexValue(bytes[pos + 1]);
+                        out.write((hi << 4) | lo);
+                        pos += 2;
+                    } else {
+                        out.write('#');
+                    }
+                } else {
+                    out.write(c);
+                }
+            }
+            return new PName(new String(out.toByteArray(), StandardCharsets.ISO_8859_1));
+        }
+
+        PString readLiteralString() throws MergeException {
+            if (readByte() != '(') {
+                throw new MergeException("需要 (");
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            int depth = 1;
+            while (depth > 0) {
+                int c = readByte();
+                if (c == '\\') {
+                    int next = readByte();
+                    switch (next) {
+                        case 'n':
+                            out.write('\n');
+                            break;
+                        case 'r':
+                            out.write('\r');
+                            break;
+                        case 't':
+                            out.write('\t');
+                            break;
+                        case 'b':
+                            out.write('\b');
+                            break;
+                        case 'f':
+                            out.write('\f');
+                            break;
+                        case '(':
+                        case ')':
+                        case '\\':
+                            out.write(next);
+                            break;
+                        case '\r':
+                            if (peek() == '\n') {
+                                pos++;
+                            }
+                            break;
+                        case '\n':
+                            break;
+                        default:
+                            if (next >= '0' && next <= '7') {
+                                int value = next - '0';
+                                for (int i = 0; i < 2; i++) {
+                                    int digit = peek();
+                                    if (digit >= '0' && digit <= '7') {
+                                        value = value * 8 + (digit - '0');
+                                        pos++;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                out.write(value & 0xFF);
+                            } else {
+                                out.write(next);
+                            }
+                    }
+                } else if (c == '(') {
+                    depth++;
+                    out.write(c);
+                } else if (c == ')') {
+                    depth--;
+                    if (depth > 0) {
+                        out.write(c);
+                    }
+                } else {
+                    out.write(c);
+                }
+            }
+            return new PString(out.toByteArray());
+        }
+
+        PString readHexString() throws MergeException {
+            if (readByte() != '<') {
+                throw new MergeException("需要 <");
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            int high = -1;
+            while (true) {
+                int c = readByte();
+                if (c == '>') {
+                    break;
+                }
+                if (isSpace((byte) c)) {
+                    continue;
+                }
+                int value = hexValue((byte) c);
+                if (value < 0) {
+                    throw new MergeException("十六进制字符串无效");
+                }
+                if (high < 0) {
+                    high = value;
+                } else {
+                    out.write((high << 4) | value);
+                    high = -1;
+                }
+            }
+            if (high >= 0) {
+                out.write(high << 4);
+            }
+            return new PString(out.toByteArray());
+        }
+
+        PStream readStream(PDict dict) throws MergeException {
+            if (!startsWith("stream")) {
+                throw new MergeException("需要 stream");
+            }
+            pos += "stream".length();
+            if (pos < bytes.length && bytes[pos] == '\r') {
+                pos++;
+                if (pos < bytes.length && bytes[pos] == '\n') {
+                    pos++;
+                }
+            } else if (pos < bytes.length && bytes[pos] == '\n') {
+                pos++;
+            } else {
+                // 少数 PDF 在 stream 后直接跟数据；只容忍一个空格。
+                if (pos < bytes.length && bytes[pos] == ' ') {
+                    pos++;
+                }
+            }
+            int start = pos;
+            int length = -1;
+            Obj lengthObj = dict.get("Length");
+            if (lengthObj instanceof PNumber) {
+                length = (int) ((PNumber) lengthObj).asLong();
+            }
+            if (length >= 0 && start + length <= bytes.length) {
+                int after = start + length;
+                int probe = after;
+                while (probe < bytes.length && isSpace(bytes[probe])) {
+                    probe++;
+                }
+                if (probe + 9 <= bytes.length && regionEquals(probe, "endstream")) {
+                    pos = probe + 9;
+                    byte[] data = new byte[length];
+                    System.arraycopy(bytes, start, data, 0, length);
+                    return new PStream(dict, data);
+                }
+            }
+            int end = indexOf(bytes, "endstream", start, bytes.length);
+            if (end < 0) {
+                throw new MergeException("stream 没有 endstream");
+            }
+            int dataEnd = end;
+            if (dataEnd > start && bytes[dataEnd - 1] == '\n') {
+                dataEnd--;
+                if (dataEnd > start && bytes[dataEnd - 1] == '\r') {
+                    dataEnd--;
+                }
+            } else if (dataEnd > start && bytes[dataEnd - 1] == '\r') {
+                dataEnd--;
+            }
+            byte[] data = new byte[Math.max(0, dataEnd - start)];
+            System.arraycopy(bytes, start, data, 0, data.length);
+            pos = end + 9;
+            return new PStream(dict, data);
+        }
+
+        String readWord() {
+            int start = pos;
+            while (pos < bytes.length) {
+                int c = bytes[pos] & 0xFF;
+                if (isSpace((byte) c) || isDelimiter((byte) c)) {
+                    break;
+                }
+                pos++;
+            }
+            return new String(bytes, start, pos - start, StandardCharsets.ISO_8859_1);
+        }
+
+        private boolean regionEquals(int offset, String text) {
+            if (offset + text.length() > bytes.length) {
+                return false;
+            }
+            for (int i = 0; i < text.length(); i++) {
+                if ((bytes[offset + i] & 0xFF) != text.charAt(i)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    // ------------------------------------------------------------------ 字节工具
+
+    private static boolean startsWith(byte[] data, String text) {
+        if (data.length < text.length()) {
+            return false;
+        }
+        for (int i = 0; i < text.length(); i++) {
+            if ((data[i] & 0xFF) != text.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int indexOf(byte[] data, String text, int from, int to) {
+        int limit = Math.min(to, data.length) - text.length();
+        outer:
+        for (int i = Math.max(0, from); i <= limit; i++) {
+            for (int j = 0; j < text.length(); j++) {
+                if ((data[i + j] & 0xFF) != text.charAt(j)) {
+                    continue outer;
+                }
+            }
+            return i;
+        }
+        return -1;
+    }
+
+    private static int lastIndexOf(byte[] data, String text) {
+        int limit = data.length - text.length();
+        outer:
+        for (int i = limit; i >= 0; i--) {
+            for (int j = 0; j < text.length(); j++) {
+                if ((data[i + j] & 0xFF) != text.charAt(j)) {
+                    continue outer;
+                }
+            }
+            return i;
+        }
+        return -1;
+    }
+
+    private static boolean isSpace(byte value) {
+        int c = value & 0xFF;
+        return c == 0 || c == 9 || c == 10 || c == 12 || c == 13 || c == 32;
+    }
+
+    private static boolean isDelimiter(byte value) {
+        int c = value & 0xFF;
+        return c == '(' || c == ')' || c == '<' || c == '>' || c == '['
+                || c == ']' || c == '{' || c == '}' || c == '/' || c == '%';
+    }
+
+    private static boolean isDigit(byte value) {
+        return value >= '0' && value <= '9';
+    }
+
+    private static boolean isHex(byte value) {
+        int c = value & 0xFF;
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    }
+
+    private static int hexValue(byte value) {
+        int c = value & 0xFF;
+        if (c >= '0' && c <= '9') {
+            return c - '0';
+        }
+        if (c >= 'a' && c <= 'f') {
+            return c - 'a' + 10;
+        }
+        if (c >= 'A' && c <= 'F') {
+            return c - 'A' + 10;
+        }
+        return -1;
+    }
+
+    private static boolean looksNumber(String text) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        int start = 0;
+        if (text.charAt(0) == '+' || text.charAt(0) == '-') {
+            start = 1;
+        }
+        if (start >= text.length()) {
+            return false;
+        }
+        boolean dot = false;
+        boolean digit = false;
+        for (int i = start; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '.') {
+                if (dot) {
+                    return false;
+                }
+                dot = true;
+            } else if (c >= '0' && c <= '9') {
+                digit = true;
+            } else {
+                return false;
+            }
+        }
+        return digit;
+    }
+
+    private static boolean isInteger(String text) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        int start = 0;
+        if (text.charAt(0) == '+' || text.charAt(0) == '-') {
+            start = 1;
+        }
+        if (start >= text.length()) {
+            return false;
+        }
+        for (int i = start; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int parseInt(String text) {
+        try {
+            return Integer.parseInt(text);
+        } catch (Exception error) {
+            return 0;
+        }
+    }
+
+    private static byte[] asciiHex(byte[] data) throws MergeException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(data.length / 2);
+        int high = -1;
+        for (byte value : data) {
+            int c = value & 0xFF;
+            if (c == '>') {
+                break;
+            }
+            if (isSpace(value)) {
+                continue;
+            }
+            int digit = hexValue(value);
+            if (digit < 0) {
+                throw new MergeException("ASCIIHex 数据无效");
+            }
+            if (high < 0) {
+                high = digit;
+            } else {
+                out.write((high << 4) | digit);
+                high = -1;
+            }
+        }
+        if (high >= 0) {
+            out.write(high << 4);
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] ascii85(byte[] data) throws MergeException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(data.length);
+        int[] tuple = new int[5];
+        int count = 0;
+        boolean start = false;
+        for (byte b : data) {
+            int c = b & 0xFF;
+            if (isSpace(b)) {
+                continue;
+            }
+            if (c == '~') {
+                break;
+            }
+            if (c == '<') {
+                start = true;
+                continue;
+            }
+            if (!start && c == 'z' && count == 0) {
+                out.write(0);
+                out.write(0);
+                out.write(0);
+                out.write(0);
+                continue;
+            }
+            if (c < '!' || c > 'u') {
+                throw new MergeException("ASCII85 数据无效");
+            }
+            tuple[count++] = c - '!';
+            if (count == 5) {
+                long value = 0;
+                for (int digit : tuple) {
+                    value = value * 85 + digit;
+                }
+                for (int i = 3; i >= 0; i--) {
+                    out.write((int) ((value >>> (i * 8)) & 0xFF));
+                }
+                count = 0;
+            }
+        }
+        if (count == 1) {
+            throw new MergeException("ASCII85 数据不完整");
+        }
+        if (count > 1) {
+            int missing = 5 - count;
+            long value = 0;
+            for (int i = 0; i < count; i++) {
+                value = value * 85 + tuple[i];
+            }
+            for (int i = 0; i < missing; i++) {
+                value = value * 85 + 84;
+            }
+            byte[] bytes = new byte[4];
+            for (int i = 3; i >= 0; i--) {
+                bytes[i] = (byte) (value >>> ((3 - i) * 8));
+            }
+            for (int i = 0; i < count - 1; i++) {
+                out.write(bytes[i]);
+            }
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] runLength(byte[] data) throws MergeException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(data.length * 2);
+        int pos = 0;
+        while (pos < data.length) {
+            int length = data[pos++] & 0xFF;
+            if (length == 128) {
+                break;
+            }
+            if (length < 128) {
+                int count = length + 1;
+                if (pos + count > data.length) {
+                    throw new MergeException("RunLength 数据不完整");
+                }
+                out.write(data, pos, count);
+                pos += count;
+            } else {
+                if (pos >= data.length) {
+                    throw new MergeException("RunLength 数据不完整");
+                }
+                int value = data[pos++] & 0xFF;
+                int count = 257 - length;
+                for (int i = 0; i < count; i++) {
+                    out.write(value);
+                }
+            }
+        }
+        return out.toByteArray();
+    }
+}

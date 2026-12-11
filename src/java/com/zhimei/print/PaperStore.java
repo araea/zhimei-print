@@ -199,29 +199,160 @@ final class PaperStore {
 
     static void markAll(Context context, List<Paper> papers, boolean printed, String source)
             throws Exception {
+        if (!printed) {
+            synchronized (LOCK) {
+                File root = root();
+                JSONObject state = load(root);
+                JSONObject files = ensureFiles(state);
+                long now = System.currentTimeMillis();
+                for (Paper paper : papers) {
+                    JSONObject entry = entryFor(paper, now);
+                    entry.put("printed_at", 0);
+                    entry.put("source", source == null ? "" : source);
+                    entry.put("manual_unprinted", true);
+                    entry.put("pinned_until", 0);
+                    files.put(paper.name, entry);
+                    paper.printed = false;
+                    paper.printedAt = 0;
+                    paper.source = source == null ? "" : source;
+                    paper.manualUnprinted = true;
+                    paper.pinnedUntil = 0;
+                }
+                save(root, state);
+            }
+            return;
+        }
+        markAllAt(context, papers, System.currentTimeMillis(), source);
+    }
+
+    /** 批量写已打印状态；同一个任务里的纸单共享同一条 cv81 出纸时间。 */
+    static void markAllAt(Context context, List<Paper> papers, long printedAt, String source)
+            throws Exception {
         synchronized (LOCK) {
             File root = root();
             JSONObject state = load(root);
-            JSONObject files = state.optJSONObject("files");
-            if (files == null) {
-                files = new JSONObject();
-                state.put("files", files);
-            }
+            JSONObject files = ensureFiles(state);
             long now = System.currentTimeMillis();
             for (Paper paper : papers) {
                 JSONObject entry = entryFor(paper, now);
-                entry.put("printed_at", printed ? now : 0);
+                entry.put("printed_at", Math.max(1, printedAt));
                 entry.put("source", source == null ? "" : source);
-                entry.put("manual_unprinted", !printed);
+                entry.put("manual_unprinted", false);
                 entry.put("pinned_until", 0);
                 files.put(paper.name, entry);
-                paper.printed = printed;
-                paper.printedAt = printed ? now : 0;
+                paper.printed = true;
+                paper.printedAt = Math.max(1, printedAt);
                 paper.source = source == null ? "" : source;
-                paper.manualUnprinted = !printed;
+                paper.manualUnprinted = false;
                 paper.pinnedUntil = 0;
             }
             save(root, state);
+        }
+    }
+
+    /** 把合并任务里的所有纸单一起记为已打印；不依赖源文件仍然存在。 */
+    static void markItems(Context context, List<MergeJobs.Item> items, long printedAt,
+                          String source) throws Exception {
+        synchronized (LOCK) {
+            File root = root();
+            JSONObject state = load(root);
+            JSONObject files = ensureFiles(state);
+            long now = System.currentTimeMillis();
+            for (MergeJobs.Item item : items) {
+                JSONObject entry = entryFor(item, now);
+                entry.put("printed_at", Math.max(1, printedAt));
+                entry.put("source", source == null ? "" : source);
+                entry.put("manual_unprinted", false);
+                entry.put("pinned_until", 0);
+                files.put(item.name, entry);
+            }
+            save(root, state);
+        }
+    }
+
+    /** 合并前把整批源文件一起 pin 住，只写一次状态文件。 */
+    static void pinAll(Context context, List<Paper> papers) throws Exception {
+        if (papers == null || papers.isEmpty()) {
+            return;
+        }
+        synchronized (LOCK) {
+            File root = root();
+            JSONObject state = load(root);
+            JSONObject files = ensureFiles(state);
+            long now = System.currentTimeMillis();
+            long until = now + 30L * 60_000L;
+            for (Paper paper : papers) {
+                JSONObject entry = files.optJSONObject(paper.name);
+                if (!current(entry, paper.mtime, paper.size)) {
+                    entry = entryFor(paper, now);
+                }
+                entry.put("pinned_until", until);
+                if (!entry.has("printed_at")) {
+                    entry.put("printed_at", 0);
+                }
+                files.put(paper.name, entry);
+                paper.pinnedUntil = until;
+            }
+            save(root, state);
+        }
+    }
+
+    static void unpinAll(Context context, List<Paper> papers) {
+        if (papers == null || papers.isEmpty()) {
+            return;
+        }
+        try {
+            synchronized (LOCK) {
+                File root = root();
+                JSONObject state = load(root);
+                JSONObject files = state.optJSONObject("files");
+                if (files == null) {
+                    return;
+                }
+                boolean changed = false;
+                for (Paper paper : papers) {
+                    JSONObject entry = files.optJSONObject(paper.name);
+                    if (entry != null && entry.optLong("pinned_until", 0) != 0) {
+                        entry.put("pinned_until", 0);
+                        changed = true;
+                    }
+                    paper.pinnedUntil = 0;
+                }
+                if (changed) {
+                    save(root, state);
+                }
+            }
+        } catch (Exception ignored) {
+            // 取消 pin 失败只会让知微晚一点清理，不影响打印。
+        }
+    }
+
+    static void unpinItems(Context context, List<MergeJobs.Item> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        try {
+            synchronized (LOCK) {
+                File root = root();
+                JSONObject state = load(root);
+                JSONObject files = state.optJSONObject("files");
+                if (files == null) {
+                    return;
+                }
+                boolean changed = false;
+                for (MergeJobs.Item item : items) {
+                    JSONObject entry = files.optJSONObject(item.name);
+                    if (entry != null && entry.optLong("pinned_until", 0) != 0) {
+                        entry.put("pinned_until", 0);
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    save(root, state);
+                }
+            }
+        } catch (Exception ignored) {
+            // 忽略：只影响知微清理时机。
         }
     }
 
@@ -273,13 +404,37 @@ final class PaperStore {
         }
     }
 
+    private static JSONObject ensureFiles(JSONObject state) throws Exception {
+        JSONObject files = state.optJSONObject("files");
+        if (files == null) {
+            files = new JSONObject();
+            state.put("files", files);
+        }
+        return files;
+    }
+
+    private static boolean current(JSONObject entry, long mtime, long size) {
+        return entry != null
+                && entry.optLong("mtime", -1) == mtime
+                && entry.optLong("size", -1) == size;
+    }
+
     private static JSONObject entryFor(Paper paper, long now) {
+        return entryFor(paper.name, paper.order(), paper.label, paper.mtime, paper.size, now);
+    }
+
+    private static JSONObject entryFor(MergeJobs.Item item, long now) {
+        return entryFor(item.name, item.order, item.kind, item.mtime, item.size, now);
+    }
+
+    private static JSONObject entryFor(String name, String order, String kind,
+                                       long mtime, long size, long now) {
         JSONObject entry = new JSONObject();
         try {
-            entry.put("order", paper.order());
-            entry.put("kind", paper.label);
-            entry.put("mtime", paper.mtime);
-            entry.put("size", paper.size);
+            entry.put("order", order == null ? "" : order);
+            entry.put("kind", kind == null ? "" : kind);
+            entry.put("mtime", mtime);
+            entry.put("size", size);
             entry.put("printed_at", 0);
             entry.put("source", "");
             entry.put("manual_unprinted", false);

@@ -34,6 +34,16 @@ public final class PaperProvider extends ContentProvider {
         return builder.appendPath(paper.name).build();
     }
 
+    /** 合并任务只暴露 App 私有缓存里的那一份 PDF，路径里带任务名。 */
+    static Uri uriFor(MergeJobs.Job job) {
+        return new Uri.Builder()
+                .scheme("content")
+                .authority(AUTHORITY)
+                .appendPath("merged")
+                .appendPath(job.name)
+                .build();
+    }
+
     @Override
     public boolean onCreate() {
         return true;
@@ -76,9 +86,15 @@ public final class PaperProvider extends ContentProvider {
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
     }
 
-    private static File resolve(Uri uri) {
+    private File resolve(Uri uri) {
         List<String> segments = uri.getPathSegments();
-        if (segments.isEmpty() || !"paper".equals(segments.get(0))
+        if (segments.isEmpty()) {
+            throw new IllegalArgumentException("纸单路径无效");
+        }
+        if ("merged".equals(segments.get(0))) {
+            return resolveMerged(uri, segments);
+        }
+        if (!"paper".equals(segments.get(0))
                 || (segments.size() != 2 && segments.size() != 3)) {
             throw new IllegalArgumentException("纸单路径无效");
         }
@@ -102,6 +118,32 @@ public final class PaperProvider extends ContentProvider {
             throw error;
         } catch (Exception error) {
             throw new IllegalArgumentException("纸单路径读不到", error);
+        }
+    }
+
+    private File resolveMerged(Uri uri, List<String> segments) {
+        if (segments.size() != 2) {
+            throw new IllegalArgumentException("合并路径无效");
+        }
+        String name = segments.get(1);
+        if (!MergeJobs.validName(name)) {
+            throw new IllegalArgumentException("合并路径无效");
+        }
+        android.content.Context context = getContext();
+        if (context == null) {
+            throw new IllegalArgumentException("合并纸单上下文不可用");
+        }
+        try {
+            File dir = MergeJobs.dir(context).getCanonicalFile();
+            File file = new File(dir, name).getCanonicalFile();
+            if (!file.toPath().startsWith(dir.toPath()) || !file.isFile()) {
+                throw new IllegalArgumentException("合并纸单不在缓存内");
+            }
+            return file;
+        } catch (IllegalArgumentException error) {
+            throw error;
+        } catch (Exception error) {
+            throw new IllegalArgumentException("合并纸单读不到", error);
         }
     }
 
