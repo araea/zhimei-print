@@ -29,6 +29,4 @@
     <color name="error_container">#FF93000A</color>
     <color name="on_error_container">#FFFFDAD6</color>
     <color name="scrim">#CC000000</color>
-    <color name="icon_bg">#FF123B37</color>
-    <color name="icon_fg">#FFD7F5F0</color>
 </resources>
