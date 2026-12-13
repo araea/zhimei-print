@@ -18,7 +18,6 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.Locale;
 import java.util.Set;
 import java.util.HashSet;
 
@@ -75,7 +74,7 @@ final class PaperStore {
                     if (child.isHidden()) {
                         continue;
                     }
-                    if (child.isDirectory() && PrintPack.DIR_NAME.equals(child.getName())) {
+                    if (PrintPack.DIR_NAME.equals(child.getName())) {
                         // 打印包单独扫描，不混进纸单列表。
                         continue;
                     }
@@ -85,17 +84,19 @@ final class PaperStore {
                             continue;
                         }
                         for (File file : papers) {
-                            if (!isPdf(file) || file.isHidden()) {
+                            if (!pdfName(file)) {
                                 continue;
                             }
                             Paper paper = Paper.from(file, child.getName(),
                                     index.get(file.getName()));
+                            if (paper == null) continue;
                             dirty |= applyPaperState(paper, files, records, now);
                             all.add(paper);
                             byName.put(paper.name, paper);
                         }
-                    } else if (isPdf(child)) {
+                    } else if (pdfName(child)) {
                         Paper paper = Paper.from(child, "根目录", index.get(child.getName()));
+                        if (paper == null) continue;
                         dirty |= applyPaperState(paper, files, records, now);
                         all.add(paper);
                         byName.put(paper.name, paper);
@@ -111,21 +112,7 @@ final class PaperStore {
             List<Paper> unprinted = new ArrayList<>();
             List<Paper> printed = new ArrayList<>();
             for (Paper paper : all) {
-                JSONObject entry = files.optJSONObject(paper.name);
-                boolean current = current(entry, paper.mtime, paper.size);
-                boolean manual = current && entry.optBoolean("manual_unprinted", false);
-                paper.printed = current && !manual && entry.optLong("printed_at", 0) > 0;
-                if (current) {
-                    paper.source = entry.optString("source", "");
-                    paper.printedAt = paper.printed ? entry.optLong("printed_at", 0) : 0;
-                    paper.manualUnprinted = manual;
-                    paper.pinnedUntil = entry.optLong("pinned_until", 0);
-                } else {
-                    paper.source = "";
-                    paper.printedAt = 0;
-                    paper.manualUnprinted = false;
-                    paper.pinnedUntil = 0;
-                }
+                if (packChanged[0]) readState(paper, files.optJSONObject(paper.name));
                 if (paper.printed) {
                     printed.add(paper);
                 } else {
@@ -155,22 +142,22 @@ final class PaperStore {
         }
     }
 
+    private static void readState(Paper paper, JSONObject entry) {
+        if (!current(entry, paper.mtime, paper.size)) return;
+        paper.manualUnprinted = entry.optBoolean("manual_unprinted", false);
+        paper.printedAt = paper.manualUnprinted ? 0 : entry.optLong("printed_at", 0);
+        paper.printed = paper.printedAt > 0;
+        paper.source = entry.optString("source", "");
+        paper.pinnedUntil = entry.optLong("pinned_until", 0);
+    }
+
     /** 单份纸单的状态：共享状态 + cv81 记录。返回是否改了状态文件。 */
     private static boolean applyPaperState(Paper paper, JSONObject files,
                                            PrintRecords.Index records, long now)
             throws Exception {
         JSONObject entry = files.optJSONObject(paper.name);
-        boolean current = current(entry, paper.mtime, paper.size);
-        boolean manual = current && entry.optBoolean("manual_unprinted", false);
-        boolean isPrinted = current && !manual && entry.optLong("printed_at", 0) > 0;
-        if (current) {
-            paper.printed = isPrinted;
-            paper.source = entry.optString("source", "");
-            paper.printedAt = entry.optLong("printed_at", 0);
-            paper.manualUnprinted = manual;
-            paper.pinnedUntil = entry.optLong("pinned_until", 0);
-        }
-        if (paper.printed || manual || records == null) {
+        readState(paper, entry);
+        if (paper.printed || paper.manualUnprinted || records == null) {
             return false;
         }
         PrintRecords.Record match = records.find(paper.name, paper.mtime);
@@ -200,7 +187,7 @@ final class PaperStore {
             return packs;
         }
         for (File file : entries) {
-            if (!isPdf(file) || file.isHidden() || !PrintPack.validName(file.getName())) {
+            if (!PrintPack.validName(file.getName()) || !file.isFile()) {
                 continue;
             }
             PrintPack pack = PrintPack.from(file, index.pack(file.getName()), files, byName);
@@ -782,9 +769,9 @@ final class PaperStore {
         target.setReadable(true, false);
     }
 
-    private static boolean isPdf(File file) {
-        return file.isFile() && file.getName().toLowerCase(Locale.ROOT).endsWith(".pdf")
-                && !file.getName().startsWith(".");
+    private static boolean pdfName(File file) {
+        String name = file.getName();
+        return !name.startsWith(".") && name.regionMatches(true, name.length() - 4, ".pdf", 0, 4);
     }
 
     static final class Snapshot {

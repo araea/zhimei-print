@@ -1,7 +1,10 @@
 package com.zhimei.print;
 
 import android.graphics.Typeface;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -15,7 +18,7 @@ import java.util.function.Consumer;
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
-/** 纸单和打印包共用的可回收行。标题与时间对齐，单号占整行，摘要允许换行。 */
+/** 可回收的分组行。标题、完整单号、分类与摘要分层，大字号时纵向重排。 */
 final class DocumentRow extends LinearLayout {
     private final M3 ui;
     private final LinearLayout card;
@@ -26,6 +29,8 @@ final class DocumentRow extends LinearLayout {
     private final TextView badge;
     private final TextView summary;
     private final ImageView more;
+    private final boolean compact;
+    private final boolean stacked;
     private Paper paper;
     private PrintPack pack;
     private boolean selectable;
@@ -33,60 +38,81 @@ final class DocumentRow extends LinearLayout {
     private String description;
     private boolean first;
     private boolean last;
+    private int shape = -1;
+    private int badgeFill;
 
     DocumentRow(M3 ui, Consumer<Paper> toggle, Consumer<Paper> details, Consumer<PrintPack> open) {
         super(ui.context);
         this.ui = ui;
-        setPadding(0, 0, 0, ui.dp(3));
+        compact = ui.style.density == 0;
+        boolean relaxed = ui.style.density == 2;
+        stacked = ui.largeType();
+        int vertical = ui.dp(compact ? 8 : relaxed ? 16 : 9);
+        setPadding(0, 0, 0, ui.dp(relaxed ? 5 : 3));
         card = ui.row();
-        card.setPadding(ui.dp(14), ui.dp(11), 0, ui.dp(11));
-        card.setMinimumHeight(ui.dp(76));
+        card.setPadding(ui.dp(12), vertical, 0, vertical);
+        card.setMinimumHeight(ui.dp(compact ? 62 : 72));
         card.setFocusable(true);
+        ui.focus(card, ui.primary, 12);
         addView(card, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
         marker = ui.text("", 13, ui.onPrimary, true);
         marker.setGravity(Gravity.CENTER);
-        marker.setMinWidth(ui.dp(28));
-        marker.setMinHeight(ui.dp(28));
-        marker.setPadding(ui.dp(4), ui.dp(3), ui.dp(4), ui.dp(3));
+        marker.setMinWidth(ui.dp(25));
+        marker.setMinHeight(ui.dp(25));
+        marker.setPadding(ui.dp(3), ui.dp(2), ui.dp(3), ui.dp(2));
         marker.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         LayoutParams lead = new LayoutParams(WRAP_CONTENT, WRAP_CONTENT);
-        lead.setMarginEnd(ui.dp(12));
-        card.addView(marker, lead);
+        lead.setMarginEnd(ui.dp(11));
+        if (!stacked) card.addView(marker, lead);
 
         LinearLayout column = ui.column();
-        column.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        // 整行由 card 一次朗读。大字号时，列内的更多操作仍需单独获得焦点。
+        column.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         card.addView(column, flex());
-        boolean stacked = ui.largeType();
         LinearLayout heading = stacked ? ui.column() : ui.row();
-        title = ui.text("", 17, ui.onSurface, true);
-        title.setMaxLines(2);
+        title = ui.text("", relaxed ? 18 : compact ? 16 : 17, ui.onSurface, true);
+        title.setMaxLines(stacked ? Integer.MAX_VALUE : 3);
         title.setEllipsize(TextUtils.TruncateAt.END);
-        time = ui.text("", 13, ui.onSurfaceVariant, true);
-        time.setPadding(stacked ? 0 : ui.dp(6), 0, 0, 0);
+        heading.addView(title, stacked ? line() : flex());
+        badge = ui.badge("", ui.secondaryContainer, ui.onSecondaryContainer);
+        badge.setMaxWidth(ui.dp(stacked ? 102 : 86));
+        badge.setPadding(ui.dp(6), ui.dp(2), ui.dp(6), ui.dp(2));
+        LinearLayout meta = stacked ? ui.row() : heading;
+        if (stacked) meta.addView(marker, lead);
+        LayoutParams tag = new LayoutParams(WRAP_CONTENT, WRAP_CONTENT);
+        if (!stacked) tag.setMarginStart(ui.dp(6));
+        meta.addView(badge, tag);
+        time = ui.text("", 13, ui.onSurfaceVariant, false);
+        time.setPadding(ui.dp(8), 0, 0, 0);
         time.setFontFeatureSettings("tnum");
-        heading.addView(title, stacked ? new LayoutParams(MATCH_PARENT, WRAP_CONTENT) : flex());
-        heading.addView(time);
+        time.setMinWidth(ui.dp(39));
+        meta.addView(time, stacked ? flex() : new LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
+        if (stacked) heading.addView(meta);
         column.addView(heading);
 
-        LinearLayout codes = stacked ? ui.column() : ui.row();
-        codes.setPadding(0, ui.dp(4), 0, 0);
-        identity = ui.text("", 13, ui.onSurfaceVariant, false);
-        identity.setTypeface(Typeface.MONOSPACE);
-        identity.setLineSpacing(ui.dp(2), 1f);
-        codes.addView(identity, stacked ? new LayoutParams(MATCH_PARENT, WRAP_CONTENT) : flex());
-        badge = ui.badge("", ui.secondaryContainer, ui.onSecondaryContainer);
-        badge.setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3));
-        codes.addView(badge, new LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
-        column.addView(codes);
-        summary = ui.text("", 13, ui.onSurfaceVariant, false);
-        summary.setPadding(0, ui.dp(4), 0, 0);
-        summary.setMaxLines(2);
+        identity = ui.text("", relaxed ? 15 : 14, ui.onSurfaceVariant, false);
+        identity.setFontFeatureSettings("tnum");
+        identity.setPadding(0, ui.dp(relaxed ? 7 : 4), 0, 0);
+        column.addView(identity, line());
+
+        summary = ui.text("", relaxed ? 15 : 13, ui.onSurfaceVariant, false);
+        summary.setPadding(0, ui.dp(relaxed ? 9 : 4), 0, 0);
+        summary.setMaxLines(stacked || relaxed ? Integer.MAX_VALUE : 2);
         summary.setEllipsize(TextUtils.TruncateAt.END);
-        column.addView(summary);
+        column.addView(summary, line());
 
         more = ui.icon(R.drawable.ic_more, "查看详情");
-        card.addView(more, new LayoutParams(ui.dp(48), ui.dp(48)));
+        (stacked ? meta : card).addView(more, new LayoutParams(ui.dp(48), ui.dp(48)));
+        for (TextView text : new TextView[]{title, time, badge, identity, summary}) {
+            text.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+        if (stacked) {
+            int inset = ui.dp(12);
+            title.setPadding(0, 0, inset, 0);
+            identity.setPadding(0, 0, inset, 0);
+            summary.setPadding(0, ui.dp(5), inset, 0);
+        }
         OnClickListener show = v -> {
             if (pack != null) open.accept(pack);
             else details.accept(paper);
@@ -115,6 +141,10 @@ final class DocumentRow extends LinearLayout {
         return new LayoutParams(0, WRAP_CONTENT, 1f);
     }
 
+    private static LayoutParams line() {
+        return new LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+    }
+
     void bind(Paper item, boolean selectable, Integer order) {
         paper = item;
         pack = null;
@@ -122,15 +152,68 @@ final class DocumentRow extends LinearLayout {
         title.setText(item.title());
         time.setText(item.printedAt > 0 ? item.printedLabel() : item.timeLabel());
         time.setTextColor(item.printed ? ui.success : ui.onSurfaceVariant);
-        String ids = item.codes();
-        identity.setText(ids);
-        identity.setVisibility(ids.isEmpty() ? GONE : VISIBLE);
-        setBadge(item.label, item.isDelivery() ? ui.tertiaryContainer : ui.secondaryContainer,
+        codes(item.board, item.outbound);
+        String tag = item.direction.isEmpty() ? item.label
+                : item.seq > 0 ? item.direction : item.label + " · " + item.direction;
+        setBadge(tag, item.isDelivery() ? ui.tertiaryContainer : ui.secondaryContainer,
                 item.isDelivery() ? ui.onTertiaryContainer : ui.onSecondaryContainer);
-        detail(item.summaryLine());
+        detail(compact ? "" : item.summaryLine());
         description = item.spoken();
         more.setContentDescription(item.shortTitle() + "，纸单详情与操作");
         setOrder(selectable ? order : null);
+    }
+
+    private void codes(String board, String outbound) {
+        // 常用 RLN / PDO 前缀已经表明类别。非标准编号保留中文标签。
+        String left = board.isEmpty() || board.startsWith("RLN") ? board : "看板 " + board;
+        String right = outbound.isEmpty() || outbound.startsWith("PDO") ? outbound : "出库单 " + outbound;
+        if (stacked) {
+            left = breakBeforeTail(left);
+            right = breakBeforeTail(right);
+        }
+        String ids = left.isEmpty() ? right : right.isEmpty() ? left
+                : left + (stacked ? "\n" : "    ") + right;
+        identity.setVisibility(ids.isEmpty() ? GONE : VISIBLE);
+        if (ui.style.highlight && !ids.isEmpty()) {
+            SpannableString text = new SpannableString(ids);
+            emphasize(text, left.length(), board.length());
+            emphasize(text, ids.length(), outbound.length());
+            identity.setText(text);
+        } else {
+            identity.setText(ids);
+        }
+    }
+
+    // 只有大字重排时才允许在末四位之前断行，避免单个尾数孤立在下一行。
+    private static String breakBeforeTail(String code) {
+        int end = code.length() - 4;
+        return end <= 0 ? code : code.substring(0, end) + "\u200B" + code.substring(end);
+    }
+
+    private static void emphasize(SpannableString text, int end, int length) {
+        if (length > 0) text.setSpan(new StyleSpan(Typeface.BOLD), end - Math.min(length, 4),
+                end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    void preview() {
+        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
+        card.setFocusable(false);
+        more.setOnClickListener(null);
+        card.setOnClickListener(null);
+        card.setOnLongClickListener(null);
+        card.setClickable(false);
+        card.setLongClickable(false);
+        more.setVisibility(INVISIBLE);
+        title.setText("第 12 序 · 美辰 · 雾灯");
+        time.setText("09:41");
+        codes("RLN261210662376", "PDO1261210009573");
+        setBadge("左侧", ui.secondaryContainer, ui.onSecondaryContainer);
+        detail(compact ? "" : "总装一线 · 雾灯 24 件");
+        selectable = true;
+        description = "";
+        setOrder(1);
+        group(true, true);
     }
 
     void bind(PrintPack item) {
@@ -165,8 +248,10 @@ final class DocumentRow extends LinearLayout {
 
     private void setBadge(String label, int background, int foreground) {
         badge.setText(label);
+        if (badgeFill == background) return;
+        badgeFill = background;
         badge.setTextColor(foreground);
-        badge.setBackground(ui.rounded(background, 8));
+        badge.setBackground(ui.rounded(background, 7));
     }
 
     void updateOrder(Map<String, Integer> orders) {
@@ -179,21 +264,27 @@ final class DocumentRow extends LinearLayout {
     }
 
     private void setOrder(Integer next) {
-        order = next;
         marker.setVisibility(selectable ? VISIBLE : GONE);
         if (selectable) {
             marker.setText(next == null ? "" : next.toString());
-            marker.setBackground(next == null ? ui.stroked(ui.surfaceLow, 24, ui.outline, 1.6f)
-                    : ui.rounded(ui.primary, 10));
+            if (marker.getBackground() == null || marker.isSelected() != (next != null)) {
+                marker.setSelected(next != null);
+                marker.setBackground(next == null ? ui.stroked(ui.surfaceLow, 20, ui.outline, 1.5f)
+                        : ui.rounded(ui.primary, 8));
+            }
         }
-        card.setContentDescription(description + (order == null ? "" : "，打印顺序第 " + order + " 份"));
+        order = next;
+        card.setContentDescription(order == null ? description : description + "，打印顺序第 " + order + " 份");
     }
 
     void group(boolean first, boolean last) {
         this.first = first;
         this.last = last;
-        int top = first ? 22 : 6;
-        int bottom = last ? 22 : 6;
+        int next = (first ? 1 : 0) | (last ? 2 : 0) | (order != null ? 4 : 0);
+        if (shape == next) return;
+        shape = next;
+        int top = first ? 22 : order == null ? 6 : 14;
+        int bottom = last ? 22 : order == null ? 6 : 14;
         card.setBackground(ui.ripple(ui.corners(order != null ? ui.primaryContainer : ui.surfaceLow,
                 top, top, bottom, bottom), ui.onSurface));
     }

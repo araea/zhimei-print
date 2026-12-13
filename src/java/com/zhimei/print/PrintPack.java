@@ -43,6 +43,7 @@ final class PrintPack {
     final int staleCount;
     final int printedCount;
     final boolean printed;
+    private String displayTime;
 
     private PrintPack(File file, long created, int pages, List<Item> items, boolean manifest) {
         this.file = file;
@@ -207,8 +208,8 @@ final class PrintPack {
     }
 
     String timeLabel() {
-        SimpleDateFormat full = format("MM-dd HH:mm");
-        return full.format(new Date(created * 1000L));
+        if (displayTime == null) displayTime = format("MM-dd HH:mm").format(new Date(created * 1000L));
+        return displayTime;
     }
 
     private static SimpleDateFormat format(String pattern) {

@@ -3,6 +3,9 @@ package com.zhimei.print;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -36,7 +39,7 @@ final class Paper {
     private static final SimpleDateFormat CLOCK = format("HH:mm");
     private static final SimpleDateFormat MONTH_DAY = format("MM-dd");
     private static final SimpleDateFormat FULL = format("MM-dd HH:mm");
-    private static final SimpleDateFormat TODAY = format("yyyyMMdd");
+
 
     final File file;
     final String name;
@@ -64,8 +67,20 @@ final class Paper {
     boolean manualUnprinted;
     long pinnedUntil;
 
+    // 缓存跟随一次扫描产生的对象释放，避免跨版本或跨任务复用。
+    private String searchText;
+    private String title;
+    private String spoken;
+    private long spokenAt;
+    private boolean spokenPrinted;
+    private String shortTime;
+    private long labelDay;
+    private String printTime;
+    private long labelPrintedAt;
+
     private Paper(File file, String month, String kind, String supplier, String part, int seq,
-                  String board, String outbound, String direction, String summary, long created) {
+                  String board, String outbound, String direction, String summary, long created,
+                  BasicFileAttributes attributes) {
         this.file = file;
         this.name = file.getName();
         this.month = month;
@@ -81,8 +96,8 @@ final class Paper {
         this.direction = clean(direction);
         this.summary = clean(summary);
         this.created = created;
-        this.mtime = file.lastModified();
-        this.size = file.length();
+        this.mtime = attributes.lastModifiedTime().toMillis();
+        this.size = attributes.size();
     }
 
     /**
@@ -90,6 +105,14 @@ final class Paper {
      * 索引只覆盖纸单事实，打印状态仍只来自共享状态文件。
      */
     static Paper from(File file, String month, JSONObject meta) {
+        // 一次 stat 同时取得类型、修改时间和大小，文件在枚举期间消失时忽略。
+        BasicFileAttributes attributes;
+        try {
+            attributes = Files.readAttributes(file.toPath(), BasicFileAttributes.class);
+            if (!attributes.isRegularFile()) return null;
+        } catch (IOException ignored) {
+            return null;
+        }
         String name = file.getName();
         String stem = name.toLowerCase(Locale.ROOT).endsWith(".pdf")
                 ? name.substring(0, name.length() - 4) : name;
@@ -174,7 +197,7 @@ final class Paper {
             seq = 0;
         }
         return new Paper(file, month, kind, supplier, part, seq, board, outbound,
-                direction, summary, created);
+                direction, summary, created, attributes);
     }
 
     /** `美辰-雾灯` → 供应商 `美辰`、部位 `雾灯`；供应商名里不带 `-`。 */
@@ -220,6 +243,11 @@ final class Paper {
 
     /** 打印状态、队列提示里用的短标题。 */
     String title() {
+        if (title == null) title = buildTitle();
+        return title;
+    }
+
+    private String buildTitle() {
         if (isDelivery()) {
             return supplier.isEmpty() ? "看板件配送单" : supplier + " · 看板件配送单";
         }
@@ -305,18 +333,14 @@ final class Paper {
         return identity + "\n" + outboundLine();
     }
 
-    /** 只查本地已解析字段，支持部分单号和不区分大小写的拉丁字母。 */
-    boolean matches(String query) {
-        return contains(name, query) || contains(board, query) || contains(outbound, query)
-                || contains(supplier, query) || contains(part, query) || contains(summary, query)
-                || (seq > 0 && ("第" + seq + "序").contains(query));
-    }
-
-    private static boolean contains(String value, String query) {
-        for (int i = 0, last = value.length() - query.length(); i <= last; i++) {
-            if (value.regionMatches(true, i, query, 0, query.length())) return true;
+    /** 仅在首次查找时建立。字段用换行分隔，单行查询不会跨越两个编号误命中。 */
+    boolean matches(String lowerQuery) {
+        if (searchText == null) {
+            searchText = (name + "\n" + board + "\n" + outbound + "\n" + supplier + "\n"
+                    + part + "\n" + summary + "\n" + direction + "\n" + label
+                    + (seq > 0 ? "\n第" + seq + "序" : "")).toLowerCase(Locale.ROOT);
         }
-        return false;
+        return searchText.contains(lowerQuery);
     }
 
     String summaryLine() {
@@ -334,10 +358,15 @@ final class Paper {
 
     /** 列表右侧：今天只给时分，旧单给月日。 */
     String timeLabel() {
-        long when = created > 0 ? created * 1000L : mtime;
-        String day = TODAY.format(at(when));
-        return day.equals(TODAY.format(new Date())) ? CLOCK.format(at(when))
-                : MONTH_DAY.format(at(when));
+        long now = System.currentTimeMillis();
+        long today = (now + BEIJING.getOffset(now)) / 86400_000L;
+        if (shortTime == null || today != labelDay) {
+            long when = sortTime();
+            long day = (when + BEIJING.getOffset(when)) / 86400_000L;
+            shortTime = (day == today ? CLOCK : MONTH_DAY).format(at(when));
+            labelDay = today;
+        }
+        return shortTime;
     }
 
     String createdLabel() {
@@ -345,7 +374,12 @@ final class Paper {
     }
 
     String printedLabel() {
-        return printedAt > 0 ? FULL.format(at(printedAt)) : "";
+        if (printedAt <= 0) return "";
+        if (printTime == null || labelPrintedAt != printedAt) {
+            labelPrintedAt = printedAt;
+            printTime = FULL.format(at(printedAt));
+        }
+        return printTime;
     }
 
     String sizeLabel() {
@@ -363,6 +397,9 @@ final class Paper {
     }
 
     String spoken() {
+        if (spoken != null && spokenAt == printedAt && spokenPrinted == printed) return spoken;
+        spokenAt = printedAt;
+        spokenPrinted = printed;
         StringBuilder text = new StringBuilder(title());
         if (!board.isEmpty() && !text.toString().contains(board)) {
             text.append("，看板 ").append(board);
@@ -381,7 +418,8 @@ final class Paper {
         if (printedAt > 0) {
             text.append("于 ").append(printedLabel());
         }
-        return text.toString();
+        spoken = text.toString();
+        return spoken;
     }
 
     boolean sameVersion(long mtime, long size) {

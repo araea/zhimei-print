@@ -7,6 +7,7 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.StateListDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
@@ -14,6 +15,7 @@ import android.animation.ValueAnimator;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
+import android.view.ContextThemeWrapper;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -21,7 +23,7 @@ import android.widget.TextView;
 
 /**
  * 极小的 M3 Expressive 视觉层：颜色角色、圆角、按压/焦点态、字号与间距。
- * 不引第三方 UI 库；所有对比度在 colors.xml 里按 WCAG AA 选过。
+ * 局部配置上下文允许在不重启打印会话的情况下独立选择明暗和预览主题。
  */
 final class M3 {
     static final int RADIUS_M = 16;
@@ -60,21 +62,28 @@ final class M3 {
     final int onErrorContainer;
     final boolean dark;
 
-    private M3(Context context) {
-        this.context = context;
-        dark = (context.getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+    final Appearance style;
+
+    M3(Context base, Appearance style) {
+        this.style = style;
+        dark = style.dark(base);
+        Configuration config = new Configuration(base.getResources().getConfiguration());
+        config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
+                | (dark ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO);
+        ContextThemeWrapper themed = new ContextThemeWrapper(base, R.style.AppTheme);
+        themed.applyOverrideConfiguration(config);
+        context = themed;
         surface = color(R.color.surface);
         surfaceLow = color(R.color.surface_container_low);
         surfaceContainer = color(R.color.surface_container);
         onSurface = color(R.color.on_surface);
-        onSurfaceVariant = color(R.color.on_surface_variant);
-        outline = color(R.color.outline);
+        onSurfaceVariant = style.contrast ? onSurface : color(R.color.on_surface_variant);
+        outline = style.contrast ? onSurface : color(R.color.outline);
         outlineVariant = color(R.color.outline_variant);
-        primary = color(R.color.primary);
+        primary = color(style.palette.primary);
         onPrimary = color(R.color.on_primary);
-        primaryContainer = color(R.color.primary_container);
-        onPrimaryContainer = color(R.color.on_primary_container);
+        primaryContainer = color(style.palette.container);
+        onPrimaryContainer = color(style.palette.onContainer);
         secondaryContainer = color(R.color.secondary_container);
         onSecondaryContainer = color(R.color.on_secondary_container);
         tertiaryContainer = color(R.color.tertiary_container);
@@ -90,7 +99,7 @@ final class M3 {
     }
 
     static M3 of(Context context) {
-        return new M3(context);
+        return new M3(context, Appearance.read(context));
     }
 
     private int color(int id) {
@@ -110,7 +119,7 @@ final class M3 {
         view.setTextColor(color);
         view.setIncludeFontPadding(false);
         view.setTypeface(Typeface.create("sans-serif", medium ? Typeface.BOLD : Typeface.NORMAL));
-        view.setLineSpacing(dp(3), 1f);
+        view.setLineSpacing(dp(2), 1f);
         return view;
     }
 
@@ -148,6 +157,11 @@ final class M3 {
     }
 
     Drawable ripple(int fill, float radiusDp, int rippleColor) {
+        if (fill == Color.TRANSPARENT) {
+            // 无填充的图标和文字按钮也需要有形状的水波纹遮罩。
+            return new RippleDrawable(ColorStateList.valueOf(withAlpha(rippleColor, 0.16f)),
+                    null, rounded(Color.WHITE, radiusDp));
+        }
         return ripple(rounded(fill, radiusDp), rippleColor);
     }
 
@@ -165,6 +179,7 @@ final class M3 {
         view.setClickable(true);
         view.setFocusable(true);
         view.setAccessibilityDelegate(BUTTON);
+        focus(view, filled ? onPrimary : primary, 26);
         view.setBackground(filled
                 ? ripple(primary, 26, onPrimary)
                 : ripple(primaryContainer, 26, onPrimaryContainer));
@@ -195,6 +210,7 @@ final class M3 {
         view.setClickable(true);
         view.setFocusable(true);
         view.setAccessibilityDelegate(BUTTON);
+        focus(view, primary, 22);
         view.setBackground(ripple(Color.TRANSPARENT, 24, primary));
         return view;
     }
@@ -208,6 +224,7 @@ final class M3 {
         view.setClickable(true);
         view.setFocusable(true);
         view.setAccessibilityDelegate(BUTTON);
+        focus(view, primary, 22);
         view.setMinimumWidth(dp(48));
         view.setMinimumHeight(dp(48));
         view.setPadding(dp(12), dp(12), dp(12), dp(12));
@@ -228,6 +245,7 @@ final class M3 {
     LinearLayout row() {
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setBaselineAligned(false);
         row.setGravity(Gravity.CENTER_VERTICAL);
         return row;
     }
@@ -245,19 +263,62 @@ final class M3 {
 
     boolean largeType() {
         Configuration config = context.getResources().getConfiguration();
-        return config.fontScale >= 1.35f || config.screenWidthDp < 360;
+        return config.screenWidthDp < 360 || config.screenWidthDp < 325 * config.fontScale
+                || config.fontScale >= 1.35f && config.screenWidthDp < 540;
     }
 
-    void startIcon(TextView button, int resource, int tint) {
+    // 焦点环画在控件内部，列表裁剪和圆角都不会把它遮住。
+    void focus(View target, int color, int radius) {
+        StateListDrawable ring = new StateListDrawable();
+        ring.addState(new int[]{android.R.attr.state_focused},
+                stroked(Color.TRANSPARENT, radius, color, 2));
+        target.setDefaultFocusHighlightEnabled(false);
+        target.setForeground(ring);
+    }
+
+    void radio(View view) {
+        view.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName("android.widget.RadioButton");
+                info.setCheckable(true);
+                info.setChecked(host.isSelected());
+            }
+        });
+    }
+
+    void segment(TextView view, int index, int count, boolean active) {
+        view.setSelected(active);
+        view.setTextColor(active ? onPrimary : onSurfaceVariant);
+        int start = active || index == 0 ? 28 : 6;
+        int end = active || index == count - 1 ? 28 : 6;
+        view.setBackground(ripple(corners(active ? primary : surfaceContainer,
+                start, end, end, start), active ? onPrimary : onSurface));
+        focus(view, active ? onPrimary : primary, active ? 24 : 12);
+    }
+
+    Drawable iconDrawable(int resource, int tint) {
         Drawable icon = context.getDrawable(resource).mutate();
         icon.setTint(tint);
         icon.setBounds(0, 0, dp(20), dp(20));
+        return icon;
+    }
+
+    void endIcon(TextView button, int resource, int tint) {
         button.setCompoundDrawablePadding(dp(8));
-        button.setCompoundDrawablesRelative(icon, null, null, null);
+        button.setCompoundDrawablesRelative(null, null, iconDrawable(resource, tint), null);
+    }
+
+    void startIcon(TextView button, int resource, int tint) {
+        button.setCompoundDrawablePadding(dp(8));
+        button.setCompoundDrawablesRelative(iconDrawable(resource, tint), null, null, null);
     }
 
     void edgeToEdge(Activity activity, View root) {
-        Window window = activity.getWindow();
+        edgeToEdge(activity.getWindow(), root);
+    }
+
+    void edgeToEdge(Window window, View root) {
         window.setStatusBarColor(Color.TRANSPARENT);
         window.setNavigationBarColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 30) {
@@ -283,6 +344,9 @@ final class M3 {
             // 不走 WindowInsets.Type，避免 minSdk 26 的类校验在旧系统上碰到新 API。
             int top = insets.getSystemWindowInsetTop();
             int bottom = insets.getSystemWindowInsetBottom();
+            if (Build.VERSION.SDK_INT >= 30) {
+                bottom = Math.max(bottom, insets.getInsets(android.view.WindowInsets.Type.ime()).bottom);
+            }
             view.setPadding(left + insets.getSystemWindowInsetLeft(), top,
                     right + insets.getSystemWindowInsetRight(), bottom);
             return insets;
