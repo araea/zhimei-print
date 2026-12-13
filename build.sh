@@ -40,7 +40,7 @@ find src/java build/gen -name '*.java' > build/sources.txt
 javac --release 17 -encoding UTF-8 -nowarn -cp "$PLATFORM" \
     -d build/classes @build/sources.txt
 jar cf build/bytecode.jar -C build/classes .
-java -cp "$D8_JAR" com.android.tools.r8.D8 --min-api 26 --lib "$PLATFORM" \
+java -cp "$D8_JAR" com.android.tools.r8.D8 --release --min-api 26 --lib "$PLATFORM" \
     --output build/dex build/bytecode.jar
 (cd build/dex && zip -q ../unsigned.apk classes.dex)
 

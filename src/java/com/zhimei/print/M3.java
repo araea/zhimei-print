@@ -10,12 +10,11 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
-import android.provider.Settings;
+import android.animation.ValueAnimator;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.Window;
-import android.view.WindowInsets;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -25,22 +24,20 @@ import android.widget.TextView;
  * 不引第三方 UI 库；所有对比度在 colors.xml 里按 WCAG AA 选过。
  */
 final class M3 {
-    static final int SPACE_1 = 4;
-    static final int SPACE_2 = 8;
-    static final int SPACE_3 = 12;
-    static final int SPACE_4 = 16;
-    static final int SPACE_5 = 20;
-    static final int SPACE_6 = 24;
-    static final int RADIUS_S = 12;
     static final int RADIUS_M = 16;
-    static final int RADIUS_L = 24;
-    static final int RADIUS_XL = 30;
+
+    private static final View.AccessibilityDelegate BUTTON = new View.AccessibilityDelegate() {
+        @Override
+        public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(host, info);
+            info.setClassName("android.widget.Button");
+        }
+    };
 
     final Context context;
     final int surface;
     final int surfaceLow;
     final int surfaceContainer;
-    final int surfaceHigh;
     final int onSurface;
     final int onSurfaceVariant;
     final int outline;
@@ -59,7 +56,6 @@ final class M3 {
     final int warning;
     final int warningContainer;
     final int onWarningContainer;
-    final int error;
     final int errorContainer;
     final int onErrorContainer;
     final boolean dark;
@@ -71,7 +67,6 @@ final class M3 {
         surface = color(R.color.surface);
         surfaceLow = color(R.color.surface_container_low);
         surfaceContainer = color(R.color.surface_container);
-        surfaceHigh = color(R.color.surface_container_high);
         onSurface = color(R.color.on_surface);
         onSurfaceVariant = color(R.color.on_surface_variant);
         outline = color(R.color.outline);
@@ -90,7 +85,6 @@ final class M3 {
         warning = color(R.color.warning);
         warningContainer = color(R.color.warning_container);
         onWarningContainer = color(R.color.on_warning_container);
-        error = color(R.color.error);
         errorContainer = color(R.color.error_container);
         onErrorContainer = color(R.color.on_error_container);
     }
@@ -110,6 +104,8 @@ final class M3 {
     TextView text(String value, float sizeSp, int color, boolean medium) {
         TextView view = new TextView(context);
         view.setText(value);
+        view.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+        view.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
         view.setTextSize(sizeSp);
         view.setTextColor(color);
         view.setIncludeFontPadding(false);
@@ -119,8 +115,8 @@ final class M3 {
     }
 
     TextView title(String value) {
-        TextView view = text(value, 30, onSurface, true);
-        view.setLetterSpacing(-0.01f);
+        TextView view = text(value, 25, onSurface, true);
+        if (Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true);
         return view;
     }
 
@@ -128,14 +124,18 @@ final class M3 {
         return text(value, 12, onSurfaceVariant, true);
     }
 
-    TextView body(String value) {
-        return text(value, 15, onSurfaceVariant, false);
-    }
-
     Drawable rounded(int fill, float radiusDp) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(fill);
         shape.setCornerRadius(dp(radiusDp));
+        return shape;
+    }
+
+    Drawable corners(int color, int tl, int tr, int br, int bl) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadii(new float[]{dp(tl), dp(tl), dp(tr), dp(tr),
+                dp(br), dp(br), dp(bl), dp(bl)});
         return shape;
     }
 
@@ -148,26 +148,29 @@ final class M3 {
     }
 
     Drawable ripple(int fill, float radiusDp, int rippleColor) {
-        Drawable content = rounded(fill, radiusDp);
+        return ripple(rounded(fill, radiusDp), rippleColor);
+    }
+
+    Drawable ripple(Drawable content, int rippleColor) {
         return new RippleDrawable(ColorStateList.valueOf(withAlpha(rippleColor, 0.16f)),
                 content, null);
     }
 
     TextView button(String label, boolean filled) {
-        TextView view = text(label, 15, filled ? onPrimary : primary, true);
+        TextView view = text(label, 15, filled ? onPrimary : onPrimaryContainer, true);
         view.setGravity(Gravity.CENTER);
         view.setMinHeight(dp(52));
         view.setMinimumHeight(dp(52));
-        view.setPadding(dp(20), dp(12), dp(20), dp(12));
+        view.setPadding(dp(16), dp(10), dp(16), dp(10));
         view.setClickable(true);
         view.setFocusable(true);
-        view.setDefaultFocusHighlightEnabled(true);
+        view.setAccessibilityDelegate(BUTTON);
         view.setBackground(filled
                 ? ripple(primary, 26, onPrimary)
                 : ripple(primaryContainer, 26, onPrimaryContainer));
         // M3E 的轻微按压反馈；系统关闭动画时完全不动。
         view.setOnTouchListener((target, event) -> {
-            if (animationsEnabled(context)) {
+            if (ValueAnimator.areAnimatorsEnabled()) {
                 switch (event.getActionMasked()) {
                     case android.view.MotionEvent.ACTION_DOWN:
                         target.animate().scaleX(0.98f).scaleY(0.98f).setDuration(90).start();
@@ -191,7 +194,7 @@ final class M3 {
         view.setPadding(dp(14), dp(8), dp(14), dp(8));
         view.setClickable(true);
         view.setFocusable(true);
-        view.setDefaultFocusHighlightEnabled(true);
+        view.setAccessibilityDelegate(BUTTON);
         view.setBackground(ripple(Color.TRANSPARENT, 24, primary));
         return view;
     }
@@ -204,7 +207,7 @@ final class M3 {
         view.setContentDescription(description);
         view.setClickable(true);
         view.setFocusable(true);
-        view.setDefaultFocusHighlightEnabled(true);
+        view.setAccessibilityDelegate(BUTTON);
         view.setMinimumWidth(dp(48));
         view.setMinimumHeight(dp(48));
         view.setPadding(dp(12), dp(12), dp(12), dp(12));
@@ -213,11 +216,12 @@ final class M3 {
     }
 
     TextView badge(String label, int background, int foreground) {
-        TextView view = text(label, 11, foreground, true);
+        TextView view = text(label, 12, foreground, true);
         view.setGravity(Gravity.CENTER);
         view.setPadding(dp(9), dp(4), dp(9), dp(4));
         view.setBackground(rounded(background, 9));
-        view.setSingleLine(true);
+        view.setMaxLines(3);
+        view.setEllipsize(android.text.TextUtils.TruncateAt.END);
         return view;
     }
 
@@ -233,26 +237,44 @@ final class M3 {
                 Color.red(color), Color.green(color), Color.blue(color));
     }
 
-    static boolean animationsEnabled(Context context) {
-        try {
-            return Settings.Global.getFloat(context.getContentResolver(),
-                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f;
-        } catch (Exception ignored) {
-            return true;
-        }
+    LinearLayout column() {
+        LinearLayout column = new LinearLayout(context);
+        column.setOrientation(LinearLayout.VERTICAL);
+        return column;
     }
 
-    static void edgeToEdge(Activity activity, View root) {
+    boolean largeType() {
+        Configuration config = context.getResources().getConfiguration();
+        return config.fontScale >= 1.35f || config.screenWidthDp < 360;
+    }
+
+    void startIcon(TextView button, int resource, int tint) {
+        Drawable icon = context.getDrawable(resource).mutate();
+        icon.setTint(tint);
+        icon.setBounds(0, 0, dp(20), dp(20));
+        button.setCompoundDrawablePadding(dp(8));
+        button.setCompoundDrawablesRelative(icon, null, null, null);
+    }
+
+    void edgeToEdge(Activity activity, View root) {
         Window window = activity.getWindow();
         window.setStatusBarColor(Color.TRANSPARENT);
         window.setNavigationBarColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false);
+            android.view.WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                int light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(dark ? 0 : light, light);
+            }
         } else {
             window.getDecorView().setSystemUiVisibility(
                     View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                             | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                            | (dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));
         }
         final int left = root.getPaddingLeft();
         final int right = root.getPaddingRight();
@@ -261,17 +283,10 @@ final class M3 {
             // 不走 WindowInsets.Type，避免 minSdk 26 的类校验在旧系统上碰到新 API。
             int top = insets.getSystemWindowInsetTop();
             int bottom = insets.getSystemWindowInsetBottom();
-            view.setPadding(left, top, right, bottom);
+            view.setPadding(left + insets.getSystemWindowInsetLeft(), top,
+                    right + insets.getSystemWindowInsetRight(), bottom);
             return insets;
         });
         root.requestApplyInsets();
-    }
-
-    static void setMargins(View view, int left, int top, int right, int bottom) {
-        ViewGroup.LayoutParams raw = view.getLayoutParams();
-        if (raw instanceof ViewGroup.MarginLayoutParams params) {
-            params.setMargins(left, top, right, bottom);
-            view.setLayoutParams(params);
-        }
     }
 }

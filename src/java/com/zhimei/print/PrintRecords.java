@@ -7,9 +7,8 @@ import android.os.Process;
 
 import java.io.File;
 import java.text.Normalizer;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Locale;
 
 /**
@@ -23,7 +22,7 @@ final class PrintRecords {
 
     private PrintRecords() {}
 
-    static List<Record> read(Context context, long sinceMillis) throws Exception {
+    static Index read(Context context, long sinceMillis) throws Exception {
         if (!RootShell.available(context)) {
             throw new IllegalStateException("没有 root 权限，读不到华为打印记录");
         }
@@ -80,23 +79,22 @@ final class PrintRecords {
         }
     }
 
-    private static List<Record> query(File db, long sinceMillis) {
+    private static Index query(File db, long sinceMillis) {
         SQLiteDatabase database = SQLiteDatabase.openDatabase(
                 db.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
         try {
             String[] args = {String.valueOf(Math.max(0, sinceMillis))};
             try (Cursor cursor = database.rawQuery(
-                    "SELECT NAME, TIME, PATHS FROM PRINT_RECORD_FILE_ENTITY "
+                    "SELECT NAME, TIME FROM PRINT_RECORD_FILE_ENTITY "
                             + "WHERE TIME >= ? ORDER BY TIME DESC LIMIT 2000", args)) {
-                List<Record> out = new ArrayList<>();
+                Index out = new Index();
                 while (cursor.moveToNext()) {
                     String name = cursor.getString(0);
                     long time = cursor.getLong(1);
                     if (time > 0 && time < 100_000_000_000L) {
                         time *= 1000; // 兼容可能按秒落库的旧固件
                     }
-                    String path = cursor.isNull(2) ? "" : cursor.getString(2);
-                    out.add(new Record(name == null ? "" : name, time, path == null ? "" : path));
+                    out.add(name, time);
                 }
                 return out;
             }
@@ -104,7 +102,7 @@ final class PrintRecords {
             // 表还没建（从未打印过）不是故障；打开失败才是。
             String message = error.getMessage() == null ? "" : error.getMessage();
             if (message.toLowerCase(Locale.ROOT).contains("no such table")) {
-                return Collections.emptyList();
+                return new Index();
             }
             throw error;
         } finally {
@@ -112,23 +110,31 @@ final class PrintRecords {
         }
     }
 
-    static Record find(List<Record> records, String filename, long fileMtime) {
-        String wanted = normalize(filename);
-        long earliest = fileMtime - 5_000;
-        Record best = null;
-        for (Record record : records) {
-            if (record.time < earliest) {
-                continue;
+    /** 同名记录只需要最新一次。它若早于版本时间，旧记录也都不能命中。 */
+    static final class Index {
+        private final Map<String, Record> latest = new HashMap<>();
+        private int rows;
+
+        void add(String name, long time) {
+            rows++;
+            String key = normalize(name);
+            if (key.isEmpty()) {
+                return;
             }
-            String name = normalize(record.name);
-            boolean same = name.equals(wanted)
-                    || name.endsWith("/" + wanted)
-                    || normalize(record.path).endsWith("/" + wanted);
-            if (same && (best == null || record.time > best.time)) {
-                best = record;
+            Record previous = latest.get(key);
+            if (previous == null || previous.time < time) {
+                latest.put(key, new Record(time));
             }
         }
-        return best;
+
+        int size() {
+            return rows;
+        }
+
+        Record find(String filename, long fileMtime) {
+            Record record = latest.get(normalize(filename));
+            return record != null && record.time >= fileMtime - 5_000 ? record : null;
+        }
     }
 
     private static String normalize(String value) {
@@ -141,14 +147,10 @@ final class PrintRecords {
     }
 
     static final class Record {
-        final String name;
         final long time;
-        final String path;
 
-        Record(String name, long time, String path) {
-            this.name = name;
+        Record(long time) {
             this.time = time;
-            this.path = path;
         }
     }
 }

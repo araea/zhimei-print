@@ -51,7 +51,7 @@ final class PaperStore {
         return root.isDirectory() || root.mkdirs();
     }
 
-    static Snapshot scan(Context context, List<PrintRecords.Record> records) throws Exception {
+    static Snapshot scan(Context context, PrintRecords.Index records) throws Exception {
         synchronized (LOCK) {
             File root = root();
             if (!root.isDirectory() && !root.mkdirs()) {
@@ -68,7 +68,6 @@ final class PaperStore {
             long now = System.currentTimeMillis();
             List<Paper> all = new ArrayList<>();
             Map<String, Paper> byName = new HashMap<>();
-            Set<String> seen = new HashSet<>();
             boolean dirty = false;
             File[] children = root.listFiles();
             if (children != null) {
@@ -94,14 +93,12 @@ final class PaperStore {
                             dirty |= applyPaperState(paper, files, records, now);
                             all.add(paper);
                             byName.put(paper.name, paper);
-                            seen.add(paper.name);
                         }
                     } else if (isPdf(child)) {
                         Paper paper = Paper.from(child, "根目录", index.get(child.getName()));
                         dirty |= applyPaperState(paper, files, records, now);
                         all.add(paper);
                         byName.put(paper.name, paper);
-                        seen.add(paper.name);
                     }
                 }
             }
@@ -135,7 +132,7 @@ final class PaperStore {
                     unprinted.add(paper);
                 }
             }
-            prune(files, seen, now);
+            dirty |= prune(files, byName.keySet(), now);
             dirty |= prunePacks(state, packs, now);
             // 按真实出单时间排；旧文件没有索引时才退回 mtime。打印顺序与现场序号一致。
             unprinted.sort(Comparator
@@ -154,13 +151,13 @@ final class PaperStore {
             if (dirty) {
                 save(root, state);
             }
-            return new Snapshot(unprinted, printed, packs, root, state, index);
+            return new Snapshot(unprinted, printed, packs, index);
         }
     }
 
     /** 单份纸单的状态：共享状态 + cv81 记录。返回是否改了状态文件。 */
     private static boolean applyPaperState(Paper paper, JSONObject files,
-                                           List<PrintRecords.Record> records, long now)
+                                           PrintRecords.Index records, long now)
             throws Exception {
         JSONObject entry = files.optJSONObject(paper.name);
         boolean current = current(entry, paper.mtime, paper.size);
@@ -176,7 +173,7 @@ final class PaperStore {
         if (paper.printed || manual || records == null) {
             return false;
         }
-        PrintRecords.Record match = PrintRecords.find(records, paper.name, paper.mtime);
+        PrintRecords.Record match = records.find(paper.name, paper.mtime);
         if (match == null) {
             return false;
         }
@@ -193,7 +190,7 @@ final class PaperStore {
 
     /** 扫描打印包目录。包文件本身与索引清单缺失时仍展示，只是不能自动回写成员。 */
     private static List<PrintPack> scanPacks(File root, PaperIndex index, JSONObject files,
-                                             List<PrintRecords.Record> records,
+                                             PrintRecords.Index records,
                                              Map<String, Paper> byName, long now,
                                              boolean[] changed) throws Exception {
         List<PrintPack> packs = new ArrayList<>();
@@ -209,9 +206,8 @@ final class PaperStore {
             PrintPack pack = PrintPack.from(file, index.pack(file.getName()), files, byName);
             if (pack.manifest && records != null && !pack.printed) {
                 // 包文件名是唯一的；cv81 记录时间不早于这一批的出单时间即可。
-                PrintRecords.Record match = PrintRecords.find(
-                        records, pack.name, pack.created * 1000L);
-                if (match != null && markItemsIn(files, pack, match.time, "cv81", now) > 0) {
+                PrintRecords.Record match = records.find(pack.name, pack.created * 1000L);
+                if (match != null && markItemsIn(files, pack, match.time, "cv81", now, true) > 0) {
                     changed[0] = true;
                     pack = PrintPack.from(file, index.pack(file.getName()), files, byName);
                 }
@@ -223,13 +219,18 @@ final class PaperStore {
 
     /** 包内成员的批量状态写入；只碰与包内版本一致的条目，绝不覆盖更新后的版本。 */
     private static int markItemsIn(JSONObject files, PrintPack pack, long printedAt,
-                                   String source, long now) throws Exception {
+                                   String source, long now, boolean recovering) throws Exception {
         int changed = 0;
         for (PrintPack.Item item : pack.items) {
-            if (item.mtime <= 0 || item.size <= 0) {
+            if (item.stale || item.mtime <= 0 || item.size <= 0) {
                 continue;
             }
             JSONObject entry = files.optJSONObject(item.name);
+            // 目录重扫不能用旧的整包记录撤销用户的手动标记，或回退更新的出纸时间。
+            if (recovering && entry != null && (entry.optBoolean("manual_unprinted", false)
+                    || entry.optLong("printed_at", 0) >= printedAt)) {
+                continue;
+            }
             if (entry != null) {
                 if (entry.optLong("mtime", -1) != item.mtime
                         || entry.optLong("size", -1) != item.size) {
@@ -433,7 +434,7 @@ final class PaperStore {
             JSONObject state = load(root);
             JSONObject files = ensureFiles(state);
             long now = System.currentTimeMillis();
-            int marked = markItemsIn(files, pack, printedAt, source, now);
+            int marked = markItemsIn(files, pack, printedAt, source, now, false);
             if (marked == 0) {
                 return 0;
             }
@@ -652,7 +653,7 @@ final class PaperStore {
         return entry;
     }
 
-    private static void prune(JSONObject files, Set<String> seen, long now) {
+    private static boolean prune(JSONObject files, Set<String> seen, long now) {
         Iterator<String> keys = files.keys();
         List<String> remove = new ArrayList<>();
         while (keys.hasNext()) {
@@ -677,6 +678,7 @@ final class PaperStore {
         for (String key : remove) {
             files.remove(key);
         }
+        return !remove.isEmpty();
     }
 
     /** 包状态只服务于 pin 与清理核对；包文件不在目录里且很久没见时收回。 */
@@ -789,18 +791,20 @@ final class PaperStore {
         final List<Paper> unprinted;
         final List<Paper> printed;
         final List<PrintPack> packs;
-        final File root;
-        final JSONObject state;
-        final PaperIndex index;
+        // 扫描返回后只留诊断数字，释放索引和共享状态的 JSON 对象树。
+        final String indexError;
+        final long indexUpdatedAt;
+        final int indexCount;
+        final int indexPackCount;
 
-        Snapshot(List<Paper> unprinted, List<Paper> printed, List<PrintPack> packs,
-                 File root, JSONObject state, PaperIndex index) {
+        Snapshot(List<Paper> unprinted, List<Paper> printed, List<PrintPack> packs, PaperIndex index) {
             this.unprinted = unprinted;
             this.printed = printed;
             this.packs = packs;
-            this.root = root;
-            this.state = state;
-            this.index = index;
+            this.indexError = index.error;
+            this.indexUpdatedAt = index.updatedAt;
+            this.indexCount = index.size();
+            this.indexPackCount = index.packCount();
         }
     }
 }

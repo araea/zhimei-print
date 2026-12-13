@@ -299,6 +299,26 @@ final class Paper {
         return text.toString();
     }
 
+    String codes() {
+        String identity = identityLine();
+        if (outbound.isEmpty() || (board.isEmpty() && direction.isEmpty())) return identity;
+        return identity + "\n" + outboundLine();
+    }
+
+    /** 只查本地已解析字段，支持部分单号和不区分大小写的拉丁字母。 */
+    boolean matches(String query) {
+        return contains(name, query) || contains(board, query) || contains(outbound, query)
+                || contains(supplier, query) || contains(part, query) || contains(summary, query)
+                || (seq > 0 && ("第" + seq + "序").contains(query));
+    }
+
+    private static boolean contains(String value, String query) {
+        for (int i = 0, last = value.length() - query.length(); i <= last; i++) {
+            if (value.regionMatches(true, i, query, 0, query.length())) return true;
+        }
+        return false;
+    }
+
     String summaryLine() {
         return summary;
     }
@@ -349,6 +369,9 @@ final class Paper {
         }
         if (!outbound.isEmpty()) {
             text.append("，").append(isDelivery() ? "关联出库单 " : "出库单 ").append(outbound);
+        }
+        if (!direction.isEmpty()) {
+            text.append("，方向 ").append(direction);
         }
         if (!summary.isEmpty()) {
             text.append("，").append(summary);
