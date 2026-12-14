@@ -129,6 +129,11 @@ public final class MainActivity extends Activity {
     private String storageError;
     private boolean localRoot;
     private boolean scanning;
+    private boolean scanProgressVisible;
+    private final Runnable showScanProgress = () -> {
+        scanProgressVisible = true;
+        bindScanControls();
+    };
     private int tab = TAB_UNPRINTED;
     private int generation;
 
@@ -220,16 +225,13 @@ public final class MainActivity extends Activity {
         buildUi();
         setContentView(root);
         ui.edgeToEdge(this, root);
-        if (scanning) {
-            progress.setVisibility(View.VISIBLE);
-            refresh.setVisibility(View.INVISIBLE);
-        }
         if (batch != null || merging || verifying || launching) status.setText(message);
     }
 
     @Override
     protected void onDestroy() {
         generation++;
+        main.removeCallbacks(showScanProgress);
         verifyGeneration++;
         mergeGeneration++;
         packPreview = null;
@@ -414,6 +416,7 @@ public final class MainActivity extends Activity {
         slot.addView(refresh, match());
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
         progress.getIndeterminateDrawable().setTint(ui.primary);
+        progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         progress.setVisibility(View.GONE);
         slot.addView(progress, new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
         top.addView(slot, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
@@ -636,25 +639,27 @@ public final class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.setPadding(ui.dp(16), ui.dp(32), ui.dp(16), ui.dp(30));
+        int space = ui.dp(14 + 4 * ui.style.density);
+        box.setPadding(ui.dp(12), space, ui.dp(12), space);
         emptyIcon = new ImageView(this);
-        emptyIcon.setImageTintList(ColorStateList.valueOf(ui.onPrimaryContainer));
-        emptyIcon.setPadding(ui.dp(20), ui.dp(20), ui.dp(20), ui.dp(20));
-        emptyIcon.setBackground(ui.corners(ui.primaryContainer, 40, 40, 14, 40));
-        box.addView(emptyIcon, new LinearLayout.LayoutParams(ui.dp(84), ui.dp(84)));
+        int inset = ui.dp(14);
+        emptyIcon.setPadding(inset, inset, inset, inset);
+        box.addView(emptyIcon, new LinearLayout.LayoutParams(ui.dp(64), ui.dp(64)));
         emptyTitle = ui.text("还没有纸单", 20, ui.onSurface, true);
         emptyTitle.setGravity(Gravity.CENTER);
-        emptyTitle.setPadding(0, ui.dp(14), 0, 0);
+        emptyTitle.setPadding(0, ui.dp(12), 0, 0);
+        if (Build.VERSION.SDK_INT >= 28) emptyTitle.setAccessibilityHeading(true);
         box.addView(emptyTitle);
         emptyBody = ui.text("知微推送后，PDF 会出现在 Download/知微纸单。", 13,
                 ui.onSurfaceVariant, false);
         emptyBody.setGravity(Gravity.CENTER);
-        emptyBody.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), 0);
+        emptyBody.setPadding(0, ui.dp(6), 0, 0);
         box.addView(emptyBody);
         emptyAction = ui.button("重新扫描", false);
+        ui.startIcon(emptyAction, R.drawable.ic_refresh, ui.onPrimaryContainer);
         LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        actionParams.setMargins(0, ui.dp(18), 0, 0);
+        actionParams.setMargins(0, ui.dp(14), 0, 0);
         emptyAction.setOnClickListener(view -> { if (!scanning) scan(true); });
         box.addView(emptyAction, actionParams);
         return box;
@@ -713,6 +718,18 @@ public final class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ 扫描
 
+    // 按钮始终占用原位。保留上次扫描时间，避免窄屏的两行状态在刷新时缩成一行。
+    private void bindScanControls() {
+        refresh.setEnabled(!scanning);
+        emptyAction.setEnabled(!scanning);
+        noticeAction.setEnabled(!scanning);
+        refresh.setImageAlpha(scanProgressVisible ? 0 : 255);
+        progress.setVisibility(scanProgressVisible ? View.VISIBLE : View.GONE);
+        String label = scanProgressVisible ? "正在扫描" : "重新扫描";
+        if (!label.contentEquals(emptyAction.getText())) emptyAction.setText(label);
+        status.setContentDescription(scanProgressVisible && snapshot != null ? "正在扫描纸单" : null);
+    }
+
     private void scan(boolean loud) {
         if (verifying || merging || launching || packPreview != null) {
             return;
@@ -729,13 +746,16 @@ public final class MainActivity extends Activity {
         final int ticket = ++generation;
         final MergeJobs.Job activeJob = batch != null && batch.merged ? batch.job : null;
         scanning = true;
-        refresh.setVisibility(View.INVISIBLE);
-        progress.setVisibility(View.VISIBLE);
-        status.setText("正在扫描…");
-        emptyAction.setVisibility(View.GONE);
+        // 冷启动立即说明进度。已有内容时只延后显示提示，扫描与结果提交都不等待。
         if (snapshot == null) {
-            emptyTitle.setText("正在扫描…");
-            emptyBody.setText("读取纸单目录与华为打印记录。");
+            scanProgressVisible = true;
+            updateHeader();
+        } else {
+            bindScanControls();
+            if (!scanProgressVisible) {
+                main.removeCallbacks(showScanProgress);
+                main.postDelayed(showScanProgress, 180);
+            }
         }
         io.execute(() -> {
             String error = null;
@@ -794,8 +814,8 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 scanning = false;
-                refresh.setVisibility(View.VISIBLE);
-                progress.setVisibility(View.GONE);
+                main.removeCallbacks(showScanProgress);
+                scanProgressVisible = false;
                 localRoot = finalRoot;
                 recordCount = finalRecords == null ? -1 : finalRecords.size();
                 recordError = finalError;
@@ -877,7 +897,7 @@ public final class MainActivity extends Activity {
     private void updateHeader() {
         if (storageError != null) {
             status.setText("文件访问未就绪");
-        } else if (scanning || (snapshot == null && recordError == null)) {
+        } else if (snapshot == null && (scanning || recordError == null)) {
             status.setText("正在扫描…");
         } else if (snapshot == null) {
             status.setText("扫描失败");
@@ -887,6 +907,7 @@ public final class MainActivity extends Activity {
                     : clock.format(new Date(scannedAt)) + (ui.largeType() ? " · " : " 扫描  ·  ") + mode);
         }
 
+        bindScanControls();
         int unprintedCount = snapshot == null ? 0 : snapshot.unprinted.size();
         int printedCount = snapshot == null ? 0 : snapshot.printed.size();
         int packCount = snapshot == null ? 0 : snapshot.packs.size();
@@ -1034,7 +1055,13 @@ public final class MainActivity extends Activity {
         if (!blank) return;
 
         emptyIcon.setImageResource(complete ? R.drawable.ic_check : R.drawable.ic_document);
-        emptyAction.setVisibility(scanning || storageError != null ? View.GONE : View.VISIBLE);
+        emptyIcon.setImageTintList(ColorStateList.valueOf(
+                complete ? ui.onSuccessContainer : ui.onPrimaryContainer));
+        emptyIcon.setBackground(ui.corners(complete ? ui.successContainer : ui.primaryContainer,
+                32, 32, 12, 32));
+        boolean canRescan = storageError == null && matches == null
+                && (snapshot != null || recordError != null);
+        emptyAction.setVisibility(canRescan ? View.VISIBLE : View.GONE);
         if (storageError != null) {
             emptyTitle.setText("等待文件访问权限");
             emptyBody.setText("授权后即可读取知微纸单目录。");
@@ -1045,7 +1072,6 @@ public final class MainActivity extends Activity {
         } else if (matches != null) {
             emptyTitle.setText("没有匹配的纸单");
             emptyBody.setText("试试单号末几位，或清空查找内容。");
-            emptyAction.setVisibility(View.GONE);
         } else if (tab == TAB_PACKS) {
             emptyTitle.setText("还没有打印包");
             emptyBody.setText("知微合成的打印包会显示在这里。");
@@ -1054,7 +1080,7 @@ public final class MainActivity extends Activity {
             emptyBody.setText("核对出纸或手动标记后，可在这里查找和补打。");
         } else {
             emptyTitle.setText(complete ? "纸单已全部打印" : "暂无待打印纸单");
-            emptyBody.setText(complete ? snapshot.printed.size() + " 份已归入「已打印」。新单和更新的纸单会出现在这里。"
+            emptyBody.setText(complete ? "共 " + snapshot.printed.size() + " 份，可在「已打印」中查找或补打。"
                     : "从 Download/知微纸单 读取新单和更新的纸单。");
         }
     }
