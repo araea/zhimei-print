@@ -1146,13 +1146,14 @@ public final class MainActivity extends Activity {
         });
         Runnable refresh = () -> {
             boolean merged = mergeSelection(chosen.size());
-            // 逐份模式改了份数也不生效，索性不摆出来，免得误以为会多打几份。
-            copies.setVisibility(merged ? View.VISIBLE : View.GONE);
+            // 多选逐份时改份数不生效，索性不摆出来，免得误以为会多打几份；
+            // 只选一份时仍摆着：把它调到 2 份就会改走合并，直接出一份两页。
+            copies.setVisibility(merged || chosen.size() == 1 ? View.VISIBLE : View.GONE);
             hint.setText(printCopies > 1 && merged
                     ? "按出单顺序合并，每份纸单连续出 " + printCopies + " 份，只打开一次打印预览。"
                     : merged ? "按出单顺序合并，只打开一次打印预览。"
                     : chosen.size() > 1 ? "按出单顺序逐份预览，每份的份数在预览里选。"
-                    : "请在打印预览中点「开始打印」，份数在预览里选。");
+                    : "请在打印预览中点「开始打印」。");
             start.setText(chosen.size() > 1
                     ? (merged ? "合并打印 " + chosen.size() + " 份" + copiesLabel()
                     : "逐份打印 " + chosen.size() + " 份")
