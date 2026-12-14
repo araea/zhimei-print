@@ -13,6 +13,8 @@ import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.animation.ValueAnimator;
 import android.view.Gravity;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.view.View;
 import android.view.Window;
 import android.view.ContextThemeWrapper;
@@ -40,6 +42,8 @@ final class M3 {
     final int surface;
     final int surfaceLow;
     final int surfaceContainer;
+    final int surfaceContainerHigh;
+    final int surfaceContainerHighest;
     final int onSurface;
     final int onSurfaceVariant;
     final int outline;
@@ -50,11 +54,16 @@ final class M3 {
     final int onPrimaryContainer;
     final int secondaryContainer;
     final int onSecondaryContainer;
+    final int tertiary;
+    final int onTertiary;
     final int tertiaryContainer;
     final int onTertiaryContainer;
     final int success;
+    final int onSuccess;
     final int successContainer;
     final int onSuccessContainer;
+    final int error;
+    final int onError;
     final int warning;
     final int warningContainer;
     final int onWarningContainer;
@@ -76,6 +85,8 @@ final class M3 {
         surface = color(R.color.surface);
         surfaceLow = color(R.color.surface_container_low);
         surfaceContainer = color(R.color.surface_container);
+        surfaceContainerHigh = color(R.color.surface_container_high);
+        surfaceContainerHighest = color(R.color.surface_container_highest);
         onSurface = color(R.color.on_surface);
         onSurfaceVariant = style.contrast ? onSurface : color(R.color.on_surface_variant);
         outline = style.contrast ? onSurface : color(R.color.outline);
@@ -86,14 +97,19 @@ final class M3 {
         onPrimaryContainer = color(style.palette.onContainer);
         secondaryContainer = color(R.color.secondary_container);
         onSecondaryContainer = color(R.color.on_secondary_container);
+        tertiary = color(R.color.tertiary);
+        onTertiary = color(R.color.on_tertiary);
         tertiaryContainer = color(R.color.tertiary_container);
         onTertiaryContainer = color(R.color.on_tertiary_container);
         success = color(R.color.success);
+        onSuccess = color(R.color.on_success);
         successContainer = color(R.color.success_container);
         onSuccessContainer = color(R.color.on_success_container);
         warning = color(R.color.warning);
         warningContainer = color(R.color.warning_container);
         onWarningContainer = color(R.color.on_warning_container);
+        error = color(R.color.error);
+        onError = color(R.color.on_error);
         errorContainer = color(R.color.error_container);
         onErrorContainer = color(R.color.on_error_container);
     }
@@ -108,6 +124,50 @@ final class M3 {
 
     int dp(float value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
+    }
+
+    /** M3 Expressive 的轻微按压缩放；系统关闭动画时完全不动。 */
+    void pressScale(View target, float scale) {
+        if (target == null) return;
+        target.setOnTouchListener((view, event) -> {
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                switch (event.getActionMasked()) {
+                    case android.view.MotionEvent.ACTION_DOWN:
+                        view.animate().cancel();
+                        view.animate().scaleX(scale).scaleY(scale)
+                                .setDuration(90).start();
+                        break;
+                    case android.view.MotionEvent.ACTION_UP:
+                    case android.view.MotionEvent.ACTION_CANCEL:
+                        view.animate().cancel();
+                        view.animate().scaleX(1f).scaleY(1f)
+                                .setDuration(180)
+                                .setInterpolator(new OvershootInterpolator(1.6f))
+                                .start();
+                        break;
+                }
+            }
+            return false;
+        });
+    }
+
+    /** 进入视图时的轻量上浮淡入，只用于整块内容出现。 */
+    void enter(View target) {
+        if (!ValueAnimator.areAnimatorsEnabled()) return;
+        target.setAlpha(0f);
+        target.setTranslationY(dp(10));
+        target.animate().alpha(1f).translationY(0f)
+                .setDuration(260).setInterpolator(new DecelerateInterpolator(1.4f)).start();
+    }
+
+    /** 小型强调动效：用于选中标记等明确的状态切换。 */
+    void pop(View target) {
+        if (!ValueAnimator.areAnimatorsEnabled()) return;
+        target.animate().cancel();
+        target.setScaleX(0.82f);
+        target.setScaleY(0.82f);
+        target.animate().scaleX(1f).scaleY(1f)
+                .setDuration(220).setInterpolator(new OvershootInterpolator(2.2f)).start();
     }
 
     TextView text(String value, float sizeSp, int color, boolean medium) {
@@ -148,6 +208,15 @@ final class M3 {
         return shape;
     }
 
+    Drawable strokeCorners(int fill, int tl, int tr, int br, int bl, int stroke, float widthDp) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(fill);
+        shape.setCornerRadii(new float[]{dp(tl), dp(tl), dp(tr), dp(tr),
+                dp(br), dp(br), dp(bl), dp(bl)});
+        shape.setStroke(dp(widthDp), stroke);
+        return shape;
+    }
+
     Drawable stroked(int fill, float radiusDp, int stroke, float widthDp) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(fill);
@@ -183,21 +252,7 @@ final class M3 {
         view.setBackground(filled
                 ? ripple(primary, 26, onPrimary)
                 : ripple(primaryContainer, 26, onPrimaryContainer));
-        // M3E 的轻微按压反馈；系统关闭动画时完全不动。
-        view.setOnTouchListener((target, event) -> {
-            if (ValueAnimator.areAnimatorsEnabled()) {
-                switch (event.getActionMasked()) {
-                    case android.view.MotionEvent.ACTION_DOWN:
-                        target.animate().scaleX(0.98f).scaleY(0.98f).setDuration(90).start();
-                        break;
-                    case android.view.MotionEvent.ACTION_UP:
-                    case android.view.MotionEvent.ACTION_CANCEL:
-                        target.animate().scaleX(1f).scaleY(1f).setDuration(140).start();
-                        break;
-                }
-            }
-            return false;
-        });
+        pressScale(view, 0.98f);
         return view;
     }
 
@@ -212,6 +267,7 @@ final class M3 {
         view.setAccessibilityDelegate(BUTTON);
         focus(view, primary, 22);
         view.setBackground(ripple(Color.TRANSPARENT, 24, primary));
+        pressScale(view, 0.97f);
         return view;
     }
 
@@ -229,6 +285,16 @@ final class M3 {
         view.setMinimumHeight(dp(48));
         view.setPadding(dp(12), dp(12), dp(12), dp(12));
         view.setBackground(ripple(Color.TRANSPARENT, 24, onSurface));
+        pressScale(view, 0.94f);
+        return view;
+    }
+
+    /** 弹层与设置里的分组小标题。 */
+    TextView sectionLabel(String value) {
+        TextView view = text(value, 13, onSurfaceVariant, true);
+        view.setLetterSpacing(0.02f);
+        view.setPadding(dp(6), dp(18), 0, dp(8));
+        if (Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true);
         return view;
     }
 
@@ -288,11 +354,15 @@ final class M3 {
     }
 
     void segment(TextView view, int index, int count, boolean active) {
+        segment(view, index, count, active, surfaceContainer);
+    }
+
+    void segment(TextView view, int index, int count, boolean active, int idleBackground) {
         view.setSelected(active);
         view.setTextColor(active ? onPrimary : onSurfaceVariant);
         int start = active || index == 0 ? 28 : 6;
         int end = active || index == count - 1 ? 28 : 6;
-        view.setBackground(ripple(corners(active ? primary : surfaceContainer,
+        view.setBackground(ripple(corners(active ? primary : idleBackground,
                 start, end, end, start), active ? onPrimary : onSurface));
         focus(view, active ? onPrimary : primary, active ? 24 : 12);
     }

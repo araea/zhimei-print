@@ -6,12 +6,13 @@
 [下载最新版](https://github.com/araea/zhimei-print/releases/latest)
 
 <p>
-  <img src="docs/images/home.png" width="31%" alt="浅色石墨主题的待打印列表">
-  <img src="docs/images/theme.png" width="31%" alt="主题与阅读的纸单预览、外观、配色、密度及对比度">
-  <img src="docs/images/dark.png" width="31%" alt="深色墨蓝主题的紧凑列表，选中纸单显示打印顺序">
+  <img src="docs/images/home.png" width="24%" alt="浅色石墨主题的待打印列表">
+  <img src="docs/images/complete.png" width="24%" alt="纸单全部打印后的完成页：汇总指标、最近打印与下一步动作">
+  <img src="docs/images/theme.png" width="24%" alt="主题与阅读的纸单预览、外观、配色、密度及对比度">
+  <img src="docs/images/dark.png" width="24%" alt="深色墨蓝主题的列表">
 </p>
 
-*界面截图来自 1.6 系列，使用模拟纸单。*
+*界面截图来自 3.0 系列，使用测试纸单数据。*
 
 ## 从纸单到出纸
 
@@ -55,6 +56,7 @@
 | [使用细节](docs/usage.md) | 打印包、合并任务、核对失败、手动标记、状态失效 |
 | [与知微的约定](docs/integration.md) | 共享状态文件、只读索引、清理规则 |
 | [构建与设计](docs/build.md) | 构建、签名、设计约束、性能记录 |
+| [3.0 设计与体验记录](docs/redesign-3.0.md) | 全部打印完成页、M3 Expressive 细节、真机检查与扫描缓存 |
 | [1.6 设计与性能记录](docs/redesign.md) | 改版依据、真机前后对照与可访问性检查 |
 | [更新记录](CHANGELOG.md) | 各版本变化 |
 

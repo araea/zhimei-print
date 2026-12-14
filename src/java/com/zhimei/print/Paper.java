@@ -101,6 +101,30 @@ final class Paper {
         this.size = attributes.size();
     }
 
+    private Paper(Paper source) {
+        this.file = source.file;
+        this.name = source.name;
+        this.month = source.month;
+        this.path = source.path;
+        this.kind = source.kind;
+        this.label = source.label;
+        this.supplier = source.supplier;
+        this.part = source.part;
+        this.seq = source.seq;
+        this.board = source.board;
+        this.outbound = source.outbound;
+        this.direction = source.direction;
+        this.summary = source.summary;
+        this.created = source.created;
+        this.mtime = source.mtime;
+        this.size = source.size;
+    }
+
+    /** 复用扫描时已解析的文件名与索引字段，打印状态等可变字段保持全新。 */
+    Paper copyForScan() {
+        return new Paper(this);
+    }
+
     /**
      * 扫描时构造。`meta` 是知微写的索引条目，可能为 null。
      * 索引只覆盖纸单事实，打印状态仍只来自共享状态文件。
@@ -114,6 +138,10 @@ final class Paper {
         } catch (IOException ignored) {
             return null;
         }
+        return from(file, month, meta, attributes);
+    }
+
+    static Paper from(File file, String month, JSONObject meta, BasicFileAttributes attributes) {
         String name = file.getName();
         String stem = name.toLowerCase(Locale.ROOT).endsWith(".pdf")
                 ? name.substring(0, name.length() - 4) : name;

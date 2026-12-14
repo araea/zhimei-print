@@ -6,6 +6,7 @@ import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.style.StyleSpan;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.ImageView;
@@ -54,6 +55,7 @@ final class DocumentRow extends LinearLayout {
         card.setMinimumHeight(ui.dp(compact ? 62 : 72));
         card.setFocusable(true);
         ui.focus(card, ui.primary, 12);
+        ui.pressScale(card, 0.985f);
         addView(card, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
         marker = ui.text("", 13, ui.onPrimary, true);
@@ -119,8 +121,12 @@ final class DocumentRow extends LinearLayout {
         };
         more.setOnClickListener(show);
         card.setOnClickListener(v -> {
-            if (selectable) toggle.accept(paper);
-            else show.onClick(v);
+            if (selectable) {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                toggle.accept(paper);
+            } else {
+                show.onClick(v);
+            }
         });
         card.setOnLongClickListener(v -> {
             show.onClick(v);
@@ -261,6 +267,7 @@ final class DocumentRow extends LinearLayout {
         if (!java.util.Objects.equals(order, next)) {
             setOrder(next);
             group(first, last);
+            if (next != null) ui.pop(marker);
         }
     }
 

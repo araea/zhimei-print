@@ -5,6 +5,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -24,50 +25,98 @@ final class PaperIndex {
     final Map<String, JSONObject> packs;
     final long updatedAt;
     final String error;
+    /** 文件版本指纹，供扫描缓存判断是否可复用上一次解析结果。 */
+    final long stamp;
 
     private PaperIndex(Map<String, JSONObject> entries, Map<String, JSONObject> packs,
-                       long updatedAt, String error) {
+                       long updatedAt, String error, long stamp) {
         this.entries = entries;
         this.packs = packs;
         this.updatedAt = updatedAt;
         this.error = error;
+        this.stamp = stamp;
     }
 
     static PaperIndex empty(String error) {
-        return new PaperIndex(Collections.emptyMap(), Collections.emptyMap(), 0, error);
+        return new PaperIndex(Collections.emptyMap(), Collections.emptyMap(), 0, error, 0);
     }
+
+    private static final Object CACHE_LOCK = new Object();
+    private static String cachedPath;
+    private static long cachedMtime;
+    private static long cachedSize;
+    private static Object cachedKey;
+    private static PaperIndex cached;
 
     static PaperIndex read(File root) {
         File file = new File(root, FILE_NAME);
         if (!file.isFile()) {
+            synchronized (CACHE_LOCK) {
+                cachedPath = null;
+                cached = null;
+            }
             return empty(null);
         }
-        long updatedAt = file.lastModified();
-        if (file.length() > MAX_BYTES) {
-            return empty("索引文件过大");
-        }
+        long mtime = file.lastModified();
+        long size = file.length();
+        Object key = null;
         try {
-            byte[] raw = Files.readAllBytes(file.toPath());
-            JSONObject rootJson = new JSONObject(new String(raw, StandardCharsets.UTF_8));
-            int version = rootJson.optInt("version", 0);
-            if (version != 1 && version != 2) {
-                return empty("索引版本不认识");
-            }
-            JSONObject papers = rootJson.optJSONObject("papers");
-            JSONObject packs = rootJson.optJSONObject("packs");
-            if (papers == null) {
-                papers = new JSONObject();
-            }
-            if (packs == null) {
-                packs = new JSONObject();
-            }
-            Map<String, JSONObject> entries = readMap(papers);
-            Map<String, JSONObject> packEntries = readMap(packs);
-            return new PaperIndex(entries, packEntries, updatedAt, null);
-        } catch (Exception error) {
-            return empty("索引读不出来：" + (error.getMessage() == null
-                    ? error.getClass().getSimpleName() : error.getMessage()));
+            BasicFileAttributes attrs = Files.readAttributes(file.toPath(), BasicFileAttributes.class);
+            key = attrs.fileKey();
+            mtime = attrs.lastModifiedTime().toMillis();
+            size = attrs.size();
+        } catch (Exception ignored) {
+            // 退回 File 属性；索引仍会按内容读取。
         }
+        String path = file.getAbsolutePath();
+        synchronized (CACHE_LOCK) {
+            if (cached != null && path.equals(cachedPath) && mtime == cachedMtime
+                    && size == cachedSize && java.util.Objects.equals(key, cachedKey)) {
+                return cached;
+            }
+        }
+        long updatedAt = mtime;
+        PaperIndex parsed;
+        if (size > MAX_BYTES) {
+            parsed = new PaperIndex(Collections.emptyMap(), Collections.emptyMap(), updatedAt,
+                    "索引文件过大", stamp(mtime, size, key));
+        } else {
+            try {
+                byte[] raw = Files.readAllBytes(file.toPath());
+                JSONObject rootJson = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+                int version = rootJson.optInt("version", 0);
+                if (version != 1 && version != 2) {
+                    parsed = new PaperIndex(Collections.emptyMap(), Collections.emptyMap(),
+                            updatedAt, "索引版本不认识", stamp(mtime, size, key));
+                } else {
+                    JSONObject papers = rootJson.optJSONObject("papers");
+                    JSONObject packs = rootJson.optJSONObject("packs");
+                    if (papers == null) papers = new JSONObject();
+                    if (packs == null) packs = new JSONObject();
+                    parsed = new PaperIndex(readMap(papers), readMap(packs), updatedAt, null,
+                            stamp(mtime, size, key));
+                }
+            } catch (Exception error) {
+                parsed = new PaperIndex(Collections.emptyMap(), Collections.emptyMap(), updatedAt,
+                        "索引读不出来：" + (error.getMessage() == null
+                                ? error.getClass().getSimpleName() : error.getMessage()),
+                        stamp(mtime, size, key));
+            }
+        }
+        synchronized (CACHE_LOCK) {
+            cachedPath = path;
+            cachedMtime = mtime;
+            cachedSize = size;
+            cachedKey = key;
+            cached = parsed;
+        }
+        return parsed;
+    }
+
+    private static long stamp(long mtime, long size, Object key) {
+        long h = mtime * 31L + size;
+        if (key != null) h = h * 31L + key.hashCode();
+        return h;
     }
 
     private static Map<String, JSONObject> readMap(JSONObject source) {

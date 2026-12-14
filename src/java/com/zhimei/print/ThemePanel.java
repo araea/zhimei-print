@@ -122,6 +122,8 @@ final class ThemePanel {
             ui.focus(tile, ui.onSurface, 16);
             tile.setOnClickListener(v -> {
                 if (selected) return;
+                ui.pressScale(tile, 0.96f);
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
                 draft.palette = p;
                 render(v);
             });
@@ -156,6 +158,11 @@ final class ThemePanel {
         toggle(body, "加粗单号末 4 位", draft.highlight, checked -> draft.highlight = checked);
         toggle(body, "增强文字与选择框对比度", draft.contrast, checked -> draft.contrast = checked);
 
+        TextView footerNote = ui.text("修改只影响本机；应用后保留当前列表、查找词与勾选。",
+                12, ui.onSurfaceVariant, false);
+        footerNote.setGravity(Gravity.CENTER);
+        footerNote.setPadding(ui.dp(6), ui.dp(4), ui.dp(6), 0);
+        body.addView(footerNote);
         TextView save = ui.button("应用设置", true);
         save.setOnClickListener(v -> {
             draft.save(activity);
@@ -170,6 +177,7 @@ final class ThemePanel {
         Window window = dialog.getWindow();
         window.setLayout(MATCH_PARENT, MATCH_PARENT);
         window.setBackgroundDrawableResource(android.R.color.transparent);
+        window.setWindowAnimations(R.style.PanelAnimation);
         ui.edgeToEdge(window, root);
         final View next = restore == View.NO_ID ? null : root.findViewById(restore);
         scroll.post(() -> {

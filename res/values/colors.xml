@@ -11,6 +11,10 @@
     <color name="outline_variant">#FFD1D4DB</color>
     <color name="primary">#FF343842</color>
     <color name="on_primary">#FFFFFFFF</color>
+    <color name="on_success">#FFFFFFFF</color>
+    <color name="on_secondary">#FFFFFFFF</color>
+    <color name="on_tertiary">#FFFFFFFF</color>
+    <color name="on_error">#FFFFFFFF</color>
     <color name="primary_container">#FFDFE4F0</color>
     <color name="on_primary_container">#FF222A3B</color>
     <color name="secondary">#FF525E75</color>

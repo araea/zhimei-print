@@ -11,6 +11,8 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -30,6 +32,23 @@ final class PaperStore {
     static final String STATE_NAME = ".zhimei-print-state.json";
     private static final Object LOCK = new Object();
     private static final long KEEP_UNKNOWN_MS = 120L * 86400_000L;
+    private static final Map<String, CachedPaper> PROTOTYPES = new HashMap<>();
+
+    private static final class CachedPaper {
+        final long mtime;
+        final long size;
+        final long indexStamp;
+        final String month;
+        final Paper prototype;
+
+        CachedPaper(long mtime, long size, long indexStamp, String month, Paper prototype) {
+            this.mtime = mtime;
+            this.size = size;
+            this.indexStamp = indexStamp;
+            this.month = month;
+            this.prototype = prototype;
+        }
+    }
 
     private PaperStore() {}
 
@@ -67,6 +86,7 @@ final class PaperStore {
             long now = System.currentTimeMillis();
             List<Paper> all = new ArrayList<>();
             Map<String, Paper> byName = new HashMap<>();
+            Map<String, CachedPaper> nextCache = new HashMap<>();
             boolean dirty = false;
             File[] children = root.listFiles();
             if (children == null) throw new IllegalStateException("无法列出纸单目录");
@@ -87,8 +107,7 @@ final class PaperStore {
                         if (!pdfName(file)) {
                             continue;
                         }
-                        Paper paper = Paper.from(file, child.getName(),
-                                index.get(file.getName()));
+                        Paper paper = paperFor(file, child.getName(), index, nextCache);
                         if (paper == null) continue;
                         readState(paper, files.optJSONObject(paper.name));
                         all.add(paper);
@@ -97,7 +116,7 @@ final class PaperStore {
                         }
                     }
                 } else if (pdfName(child)) {
-                    Paper paper = Paper.from(child, "根目录", index.get(child.getName()));
+                    Paper paper = paperFor(child, "根目录", index, nextCache);
                     if (paper == null) continue;
                     readState(paper, files.optJSONObject(paper.name));
                     all.add(paper);
@@ -106,6 +125,8 @@ final class PaperStore {
                     }
                 }
             }
+            PROTOTYPES.clear();
+            if (nextCache.size() <= 4096) PROTOTYPES.putAll(nextCache);
             List<PrintPack> packs = scanPacks(root, index, files, byName);
             List<Paper> unprinted = new ArrayList<>();
             List<Paper> printed = new ArrayList<>();
@@ -137,6 +158,32 @@ final class PaperStore {
             }
             return new Snapshot(unprinted, printed, packs, index);
         }
+    }
+
+    /** 同一文件版本与索引版本下复用上次解析好的身份字段，只重新套用打印状态。 */
+    private static Paper paperFor(File file, String month, PaperIndex index,
+                                  Map<String, CachedPaper> nextCache) {
+        BasicFileAttributes attributes;
+        try {
+            attributes = Files.readAttributes(file.toPath(), BasicFileAttributes.class);
+            if (!attributes.isRegularFile()) return null;
+        } catch (Exception ignored) {
+            return null;
+        }
+        long mtime = attributes.lastModifiedTime().toMillis();
+        long size = attributes.size();
+        String path = file.getAbsolutePath();
+        CachedPaper cached = PROTOTYPES.get(path);
+        if (cached != null && cached.mtime == mtime && cached.size == size
+                && cached.indexStamp == index.stamp && cached.month.equals(month)) {
+            Paper copy = cached.prototype.copyForScan();
+            nextCache.put(path, cached);
+            return copy;
+        }
+        Paper prototype = Paper.from(file, month, index.get(file.getName()), attributes);
+        if (prototype == null) return null;
+        nextCache.put(path, new CachedPaper(mtime, size, index.stamp, month, prototype));
+        return prototype.copyForScan();
     }
 
     private static void readState(Paper paper, JSONObject entry) {
