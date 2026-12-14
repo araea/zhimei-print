@@ -17,8 +17,7 @@
 
 - **[Material 3 Expressive](https://developer.android.com/develop/ui/compose/components/button-group)**
   用原生 View 实现连接式单选按钮组、分组列表和有层次的底部操作区。明暗与主色由独立的配置上下文控制。
-- **滚动与核对**：纸单与打印包共用行布局。打印顺序、包内顺序使用可回收列表。一次查询只索引
-  每个规范化文件名的最新记录，保留 5 秒时间容差；完成扫描后释放原始 JSON 和核对索引。
+- **扫描和核对**分开。扫描只加载本地目录、索引、状态和私有清单。手动查华为历史时只读复制数据库，按本次 UUID 和时间范围精确查询，结果只供核对。详见 [2.0 真机验证](verification.md)。
 - **零第三方 PDF 依赖**：`PdfMerger` 自己解析 xref 表、xref 流与对象流，复制页面资源并重写
   xref；遇到加密、未知过滤器或损坏对象直接失败并退回逐份打印，不静默丢页。
 - 交互参考 [Apple HIG](https://developer.apple.com/design/human-interface-guidelines/accessibility)，

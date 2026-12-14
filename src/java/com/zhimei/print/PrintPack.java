@@ -16,11 +16,6 @@ import java.util.TimeZone;
 /**
  * 知微生成的「打印包」：同一批纸单按出单顺序合成的一份 PDF。
  *
- * <p>打印包文件在 {@code Download/知微纸单/打印包/}，清单写在只读索引
- * {@code .zhimei-paper-index.json} 的 {@code packs} 里。App 不需要另存任务：
- * 华为 {@code cv81.db} 里出现包文件名，就按清单一次把成员纸单记为已打印；
- * 进程被杀掉、过几天再打开也能从同一条记录补核对。</p>
- *
  * <p>包是快照：成员文件重新渲染后，包里仍是旧内容。App 会标出「含旧版」，
  * 打印后只记仍与包内版本一致的成员，新版本保持未打印，不会被误标。</p>
  */
@@ -86,6 +81,7 @@ final class PrintPack {
         int pages = meta.optInt("pages", 0);
         List<Item> items = new ArrayList<>();
         JSONArray array = meta.optJSONArray("items");
+        java.util.Set<String> seen = new java.util.HashSet<>();
         if (array != null) {
             for (int i = 0; i < array.length(); i++) {
                 JSONObject entry = array.optJSONObject(i);
@@ -97,9 +93,14 @@ final class PrintPack {
                     continue;
                 }
                 Item item = new Item(entry, member);
+                if (!seen.add(member) || item.mtime <= 0 || item.size <= 0) continue;
                 item.resolve(files, papers);
                 items.add(item);
             }
+        }
+        if (array == null || items.size() != array.length() || pages <= 0
+                || !meta.optString("path").equals(DIR_NAME + "/" + file.getName())) {
+            return new PrintPack(file, created, 0, new ArrayList<>(), false);
         }
         return new PrintPack(file, created, pages, items, !items.isEmpty());
     }
@@ -263,7 +264,7 @@ final class PrintPack {
                     && !mark.optBoolean("manual_unprinted", false)
                     && mark.optLong("printed_at", 0) > 0;
             if (paper != null) {
-                boolean same = paper.sameVersion(mtime, size);
+                boolean same = paper.sameVersion(mtime, size) && paper.path.equals(path);
                 stale = !same;
                 printed = same && statePrinted;
                 return;

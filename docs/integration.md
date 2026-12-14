@@ -13,7 +13,7 @@ App 在纸单根目录写 `.zhimei-print-state.json`（不是 PDF 副本），�
       "mtime": 1796878155000,
       "size": 35775,
       "printed_at": 1796878300000,
-      "source": "cv81",
+      "source": "manual",
       "manual_unprinted": false,
       "pinned_until": 0
     }
@@ -21,17 +21,14 @@ App 在纸单根目录写 `.zhimei-print-state.json`（不是 PDF 副本），�
 }
 ```
 
-规则：
+## 状态与任务
 
-- 知微生成的打印包在 `知微纸单/打印包/`，成员清单在 `.zhimei-paper-index.json` 的 `packs`
-  里；App 只读，不复制包文件。
-- App 现场合并的任务只存在私有目录（`files/merged/` + `files/merge-jobs.json`），不往
-  纸单目录写副本；任务最多保留 48 小时，孤儿缓存 1 小时后清理。
-- 状态文件里的 `packs` 只记预览 pin 与已验证状态，供知微清理时放过正在打印的包。
-- `printed_at > 0` 且 `mtime/size` 与磁盘一致，知微才会在超过 `pdf_keep_days` 后删。
-- `manual_unprinted=true` 或没有记录时永远保留。
-- 打印预览期间写 `pinned_until`，知微清理先放过这一份。
-- 文件 `mtime` 变了，旧状态自动失效。
+- 保持共享状态版本 1。知微清理读取的字段仍为 `mtime`、`size`、`printed_at`、`pinned_until` 和 `source`。未打印或手动撤销时 `printed_at=0`。已确认、大小时间一致且超过保留期等清理条件才可删除。
+- 准备完毕后写入 `attempt` 和 30 分钟的 `pinned_until`。重试以旧任务编号核对占用，再换成新编号。只有当前持有该成员的任务可以解除占用或写入确认。人工改动会清除该成员的旧占用。
+- 出纸由人确认，`source=manual`，`printed_at` 是确认时间。通过任务确认时附加 `confirmed_attempt`、`route` 和可选的 `printer` 备注。旧版 `source=cv81` 保留。备注写在共享目录，不要填敏感信息。
+- `packs` 存包文件的版本和占用信息。列表按成员计算进度。确认时逐项比对当前版本、任务编号和源文件 SHA-256，跳过已更新、已手动处理或丢失的成员。按包内顺序补打时只选当前的未打印成员。
+- 单份、现场合并及整包共用私有目录 `files/attempts/`，每次一份 `知微-<UUID>.pdf` 和一份 `.pdf.json` 清单。新任务不复用名字，重试复制原快照。完成或放弃即清理，扫描时回收超过 48 小时的任务与超过一小时的孤立 PDF。共享目录不增加 PDF 副本。
+- 共享状态用同目录临时文件同步落盘并重命名，失败保留原文件。状态损坏或版本未知时停止写入。多个目录存在同名纸单时停止扫描，避免共用同一状态键。并发控制范围为本机应用进程，未提供多手机分布式锁。
 
 ## 只读索引
 

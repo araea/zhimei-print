@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.zhimei.print"
-    android:versionCode="9"
-    android:versionName="1.6.1">
+    android:versionCode="10"
+    android:versionName="2.0.0">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
 
     <!-- 读 Download/知微纸单：Android 11 起 PDF 不在媒体权限范围内，必须用「所有文件访问」。
-         App 只读这一个子目录；不申请网络权限，打印全程交给华为云。 -->
+         App 只读这一个子目录；不申请网络权限，打印交给系统或智慧生活。 -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -41,7 +41,7 @@
             </intent-filter>
         </activity>
 
-        <!-- 只把 知微纸单 下的 PDF 以 content:// 临时授权给华为打印预览。
+        <!-- 只把私有任务快照以 content:// 临时授权给华为打印预览。
              不是 AndroidX FileProvider：没有第三方依赖，规则更窄。 -->
         <provider
             android:name=".PaperProvider"

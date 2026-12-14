@@ -231,7 +231,7 @@ final class DocumentRow extends LinearLayout {
                 : item.printed ? ui.successContainer : ui.primaryContainer,
                 warning ? ui.onWarningContainer : item.printed ? ui.onSuccessContainer
                         : ui.onPrimaryContainer);
-        String firstItem = item.manifest ? item.items.get(0).title() : "无法自动核对";
+        String firstItem = item.manifest ? item.items.get(0).title() : "请逐单核对";
         identity.setVisibility(VISIBLE);
         identity.setText(item.sizeLabel() + (item.manifest ? "  ·  首份 " + firstItem : ""));
         detail(!item.manifest ? "缺少清单，打印后请手动标记"

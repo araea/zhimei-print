@@ -3,7 +3,6 @@ package com.zhimei.print;
 import android.Manifest;
 import android.app.Activity;
 import android.app.Dialog;
-import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
@@ -39,7 +38,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -56,14 +54,7 @@ import java.util.concurrent.Executors;
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
-/**
- * 知微打印：扫描纸单目录、核对华为出纸记录、把一批 PDF 逐个交给打印预览。
- *
- * <p>没有 Service、没有 FileObserver、没有网络权限。App 只做三件事：</p>
- * 1. 打开/回到前台时扫描目录；
- * 2. 用 cv81.db 的 NAME + TIME 判断是否真的出纸，对不上就保持未打印；
- * 3. 用户点打印后，一次只拉起一个 ACTION_VIEW，返回后自动核对并弹下一份。
- */
+/** 扫描纸单，准备独立打印任务，核实出纸后更新共享状态。 */
 public final class MainActivity extends Activity {
     static final String HUAWEI_PKG = "com.huawei.smarthome";
     static final String HUAWEI_ACTIVITY =
@@ -124,10 +115,8 @@ public final class MainActivity extends Activity {
 
     private final DocumentAdapter adapter = new DocumentAdapter();
     private PaperStore.Snapshot snapshot;
-    private int recordCount = -1;
     private String recordError;
     private String storageError;
-    private boolean localRoot;
     private boolean scanning;
     private boolean scanProgressVisible;
     private final Runnable showScanProgress = () -> {
@@ -137,24 +126,23 @@ public final class MainActivity extends Activity {
     private int tab = TAB_UNPRINTED;
     private int generation;
 
-    /** 当前打印批次：合并批次只有一份 PDF，逐份批次按 papers 顺序推进。 */
+    /** 逐份打印队列。 */
     private Batch batch;
-    private boolean waitingForPreview;
+    private PrintJobs.Job previewJob;
+    private boolean resumed;
     private boolean verifying;
     private boolean launching;
-    private int verifyGeneration;
     private boolean merging;
-    private int mergeGeneration;
+    private volatile int preparationGeneration;
     private Sheet mergeSheet;
     private ProgressBar mergeProgressBar;
     private TextView mergeProgressText;
     private boolean mergePreferred = true;
-    private List<MergeJobs.Job> pendingJobs = new ArrayList<>();
+    private List<PrintJobs.Job> pendingJobs = new ArrayList<>();
     private LinearLayout jobBanner;
     private TextView jobBannerText;
     private LinearLayout packBanner;
     private TextView packBannerText;
-    private PrintPack packPreview;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -184,21 +172,18 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (packPreview != null) {
-            PrintPack pack = packPreview;
-            packPreview = null;
-            verifyPack(pack);
-            return;
-        }
-        if (waitingForPreview) {
-            // 从华为预览回来：先核对真正出纸，不猜、也不立刻弹下一份。
-            waitingForPreview = false;
-            verifyBatch();
-            return;
-        }
-        if (!scanning && !verifying && !merging && !launching) {
+        resumed = true;
+        if (previewJob != null) {
+            review(previewJob);
+        } else if (batch == null && !scanning && !verifying && !merging && !launching) {
             scan(false);
         }
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        super.onPause();
     }
 
     @Override
@@ -232,9 +217,7 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         generation++;
         main.removeCallbacks(showScanProgress);
-        verifyGeneration++;
-        mergeGeneration++;
-        packPreview = null;
+        preparationGeneration++;
         if (mergeSheet != null) {
             mergeSheet.dismiss();
             mergeSheet = null;
@@ -261,7 +244,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (batch != null) {
-            confirmStopBatch();
+            stopQueue();
             return;
         }
         if (tab == TAB_UNPRINTED && findingPending) {
@@ -293,7 +276,7 @@ public final class MainActivity extends Activity {
                 scan(true);
             }
         }
-        // 打印结果不从 resultCode 推断：Huawei 不保证返回值，onResume 统一查 cv81.db。
+        // 返回码不能证明所有页都已出纸。
     }
 
     @Override
@@ -459,8 +442,6 @@ public final class MainActivity extends Activity {
         noticeAction.setOnClickListener(view -> {
             if (storageError != null) {
                 openStorageSettings();
-            } else if (!localRoot && snapshot != null) {
-                checkRootNow();
             } else if (recordError != null) {
                 scan(true);
             }
@@ -470,7 +451,6 @@ public final class MainActivity extends Activity {
         return bar;
     }
 
-    /** 上次合并打印可能在华为预览里被切走；回来时用这张卡片补核对。 */
     private LinearLayout buildJobBanner() {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -495,20 +475,9 @@ public final class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView check = ui.textButton("核对");
         check.setTextColor(ui.onPrimaryContainer);
-        check.setOnClickListener(view -> {
-            if (!pendingJobs.isEmpty()) {
-                verifyPendingJob(pendingJobs.get(0));
-            }
-        });
+        check.setOnClickListener(view -> showPending());
         bar.addView(check);
-        TextView discard = ui.textButton("放弃");
-        discard.setTextColor(ui.onPrimaryContainer);
-        discard.setOnClickListener(view -> {
-            if (!pendingJobs.isEmpty()) {
-                abandonPendingJob(pendingJobs.get(0));
-            }
-        });
-        bar.addView(discard);
+        bar.setOnClickListener(v -> showPending());
         bar.setVisibility(View.GONE);
         return bar;
     }
@@ -697,7 +666,7 @@ public final class MainActivity extends Activity {
         print.setPadding(ui.dp(10), ui.dp(9), ui.dp(10), ui.dp(9));
         print.setOnClickListener(view -> {
             if (batch != null) {
-                confirmStopBatch();
+                stopQueue();
             } else if (selected.isEmpty()) {
                 printAllUnprinted();
             } else if (hiddenCount > 0) {
@@ -731,7 +700,7 @@ public final class MainActivity extends Activity {
     }
 
     private void scan(boolean loud) {
-        if (verifying || merging || launching || packPreview != null) {
+        if (verifying || merging || launching || previewJob != null) {
             return;
         }
         if (!PaperStore.storageAllowed(this)) {
@@ -744,7 +713,6 @@ public final class MainActivity extends Activity {
         }
         storageError = null;
         final int ticket = ++generation;
-        final MergeJobs.Job activeJob = batch != null && batch.merged ? batch.job : null;
         scanning = true;
         // 冷启动立即说明进度。已有内容时只延后显示提示，扫描与结果提交都不等待。
         if (snapshot == null) {
@@ -759,56 +727,16 @@ public final class MainActivity extends Activity {
         }
         io.execute(() -> {
             String error = null;
-            PrintRecords.Index loaded = null;
-            boolean rootOk = RootShell.available(this);
-            if (rootOk) {
-                try {
-                    loaded = PrintRecords.read(this,
-                            System.currentTimeMillis() - 180L * 86400_000L);
-                } catch (Exception e) {
-                    error = e.getMessage() == null ? e.toString() : e.getMessage();
-                }
-            }
-            // 先把上次合并任务在 cv81.db 里的出纸记录补记到共享状态，再扫描，
-            // 这样快照一生成就是正确的，不会先显示未打印再跳一次。
-            List<MergeJobs.Job> pending;
-            try {
-                pending = MergeJobs.cleanup(this);
-            } catch (Exception ignored) {
-                pending = MergeJobs.load(this);
-            }
-            int recovered = 0;
-            if (loaded != null) {
-                for (MergeJobs.Job job : new ArrayList<>(pending)) {
-                    if (activeJob != null && activeJob.name.equals(job.name)) {
-                        continue;
-                    }
-                    try {
-                        PrintRecords.Record match = loaded.find(job.name, job.createdAt);
-                        if (match != null) {
-                            PaperStore.markItems(this, job.items, match.time, "cv81");
-                            PaperStore.unpinItems(this, job.items);
-                            MergeJobs.remove(this, job);
-                            pending.remove(job);
-                            recovered++;
-                        }
-                    } catch (Exception ignored) {
-                        // 单个任务写不进去不影响其它任务与纸单扫描。
-                    }
-                }
-            }
+            List<PrintJobs.Job> pending = PrintJobs.pending(this);
             PaperStore.Snapshot next = null;
             try {
-                next = PaperStore.scan(this, loaded);
+                next = PaperStore.scan();
             } catch (Exception e) {
                 error = e.getMessage() == null ? e.toString() : e.getMessage();
             }
             final String finalError = error;
-            final PrintRecords.Index finalRecords = loaded;
-            final boolean finalRoot = rootOk;
             final PaperStore.Snapshot finalNext = next;
-            final List<MergeJobs.Job> finalPending = pending;
-            final int finalRecovered = recovered;
+            final List<PrintJobs.Job> finalPending = pending;
             main.post(() -> {
                 if (ticket != generation || isFinishing()) {
                     return;
@@ -816,17 +744,15 @@ public final class MainActivity extends Activity {
                 scanning = false;
                 main.removeCallbacks(showScanProgress);
                 scanProgressVisible = false;
-                localRoot = finalRoot;
-                recordCount = finalRecords == null ? -1 : finalRecords.size();
                 recordError = finalError;
                 pendingJobs = finalPending;
                 if (finalNext != null) {
                     snapshot = finalNext;
                     scannedAt = System.currentTimeMillis();
                     pruneSelection();
-                }
-                if (finalRecovered > 0) {
-                    toast("已补记上次合并打印的 " + finalRecovered + " 个任务");
+                } else {
+                    snapshot = null;
+                    selected.clear();
                 }
                 if (loud && finalError != null) {
                     toast(finalError);
@@ -866,23 +792,6 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void checkRootNow() {
-        toast("正在检查 root…");
-        io.execute(() -> {
-            boolean ok = RootShell.available(this, true);
-            main.post(() -> {
-                localRoot = ok;
-                if (ok) {
-                    toast("root 已就绪，重新核对打印记录");
-                    scan(true);
-                } else {
-                    toast("没有拿到 root；仍可打印，但出纸状态只能手动标记");
-                    updateHeader();
-                }
-            });
-        });
-    }
-
     private void pruneSelection() {
         if (selected.isEmpty()) return;
         Set<String> names = new HashSet<>();
@@ -902,7 +811,7 @@ public final class MainActivity extends Activity {
         } else if (snapshot == null) {
             status.setText("扫描失败");
         } else {
-            String mode = localRoot && recordError == null ? "自动核对" : "手动核对";
+            String mode = systemPreferred() ? "系统打印" : "智慧生活";
             status.setText(getResources().getConfiguration().fontScale >= 1.6f ? mode
                     : clock.format(new Date(scannedAt)) + (ui.largeType() ? " · " : " 扫描  ·  ") + mode);
         }
@@ -946,30 +855,10 @@ public final class MainActivity extends Activity {
             overview.setText("待打印 " + packPending + "   ·   已打印 " + (packCount - packPending));
         }
 
-        boolean installed = huaweiInstalled();
-        boolean showNotice = storageError != null || !installed || recordError != null
-                || (snapshot != null && !localRoot);
-        notice.setVisibility(showNotice ? View.VISIBLE : View.GONE);
-        if (showNotice) {
-            boolean unavailable = storageError == null && !installed;
-            int ink = unavailable ? ui.onErrorContainer : ui.onWarningContainer;
-            notice.setBackground(ui.rounded(unavailable ? ui.errorContainer : ui.warningContainer,
-                    M3.RADIUS_M));
-            noticeText.setTextColor(ink);
-            noticeIcon.setImageTintList(ColorStateList.valueOf(ink));
-            noticeAction.setVisibility(unavailable ? View.GONE : View.VISIBLE);
-            if (storageError != null) {
-                noticeText.setText(storageError);
-                noticeAction.setText("授予");
-            } else if (unavailable) {
-                noticeText.setText("没有找到华为智慧生活 17+，无法打开打印预览");
-            } else if (!localRoot && snapshot != null) {
-                noticeText.setText("未获得 root，仍可打印。请手动核对出纸状态。");
-                noticeAction.setText("检查");
-            } else {
-                noticeText.setText("读取失败，请到设置查看详情。");
-                noticeAction.setText("重试");
-            }
+        notice.setVisibility(storageError != null || recordError != null ? View.VISIBLE : View.GONE);
+        if (storageError != null || recordError != null) {
+            noticeText.setText(storageError != null ? storageError : recordError);
+            noticeAction.setText(storageError != null ? "授予" : "重试");
         }
 
         if (tab == TAB_UNPRINTED && findingPending && snapshot != null && unprintedCount == 0) {
@@ -988,15 +877,8 @@ public final class MainActivity extends Activity {
         boolean showJob = !pendingJobs.isEmpty() && batch == null && !verifying
                 && !merging && tab == TAB_UNPRINTED;
         if (showJob) {
-            MergeJobs.Job job = pendingJobs.get(0);
-            StringBuilder text = new StringBuilder("上次合并打印 · ")
-                    .append(job.count()).append(" 份");
-            if (job.pages > 0) {
-                text.append(" · ").append(job.pages).append(" 页");
-            }
-            text.append(" · 等待核对");
-            jobBannerText.setText(text.toString());
-            jobBannerText.setContentDescription(text + "，可核对或放弃");
+            jobBannerText.setText(pendingJobs.size() + " 个任务待核对 · 最近 "
+                    + pendingJobs.get(0).pages + " 页");
             jobBanner.setVisibility(View.VISIBLE);
         } else {
             jobBanner.setVisibility(View.GONE);
@@ -1068,7 +950,7 @@ public final class MainActivity extends Activity {
         } else if (snapshot == null) {
             boolean failed = !scanning && recordError != null;
             emptyTitle.setText(failed ? "未能读取纸单" : "正在扫描纸单");
-            emptyBody.setText(failed ? "请检查目录与文件访问权限。" : "正在读取目录和打印记录。");
+            emptyBody.setText(failed ? "请检查目录与文件访问权限。" : "正在读取目录和待核对任务。");
         } else if (matches != null) {
             emptyTitle.setText("没有匹配的纸单");
             emptyBody.setText("试试单号末几位，或清空查找内容。");
@@ -1135,9 +1017,7 @@ public final class MainActivity extends Activity {
             print.setText("正在合并");
         } else if (batch != null) {
             Paper current = batch.current();
-            selection.setText(batch.merged ? "合并打印  ·  " + batch.papers.size() + " 份"
-                    + (batch.pages > 0 ? "  ·  " + batch.pages + " 页" : "")
-                    : "正在打印 " + (batch.index + 1) + "/" + batch.papers.size()
+            selection.setText("正在打印 " + (batch.index + 1) + "/" + batch.papers.size()
                     + (current == null ? "" : "  ·  " + current.title()));
             print.setText("结束打印");
         } else if (count > 0) {
@@ -1200,9 +1080,9 @@ public final class MainActivity extends Activity {
         TextView start = ui.button("", true);
         Runnable refresh = () -> {
             boolean merged = mergePreferred && chosen.size() > 1;
-            hint.setText(merged ? "按出单顺序合并，在华为预览中确认一次即可。"
-                    : chosen.size() > 1 ? "按出单顺序逐份预览，确认出纸后自动打开下一份。"
-                    : "请在华为预览中点「开始打印」。");
+            hint.setText(merged ? "按出单顺序合并，只打开一次打印预览。"
+                    : chosen.size() > 1 ? "按出单顺序逐份预览，核实出纸后打开下一份。"
+                    : "请在打印预览中点「开始打印」。");
             start.setText(chosen.size() > 1
                     ? (merged ? "合并打印 " + chosen.size() + " 份"
                     : "逐份打印 " + chosen.size() + " 份")
@@ -1332,35 +1212,13 @@ public final class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ 打印
 
-    /** 一次打印会话。合并批次只有一份 PDF；逐份批次按 papers 顺序推进。 */
+    /** 逐份模式仅在明确处理当前项后推进。 */
     private static final class Batch {
         final List<Paper> papers;
-        final boolean merged;
-        final MergeJobs.Job job;
-        final int pages;
         int index;
 
-        private Batch(List<Paper> papers, boolean merged, MergeJobs.Job job, int pages) {
-            this.papers = papers;
-            this.merged = merged;
-            this.job = job;
-            this.pages = pages;
-        }
-
-        static Batch merged(MergeJobs.Job job, List<Paper> papers) {
-            return new Batch(papers, true, job, job.pages);
-        }
-
-        static Batch sequential(List<Paper> papers) {
-            return new Batch(papers, false, null, 0);
-        }
-
-        Paper current() {
-            if (merged || index < 0 || index >= papers.size()) {
-                return null;
-            }
-            return papers.get(index);
-        }
+        Batch(List<Paper> papers) { this.papers = papers; }
+        Paper current() { return papers.get(index); }
     }
 
     private void confirmMarkSelected() {
@@ -1414,7 +1272,7 @@ public final class MainActivity extends Activity {
 
     /** 打印批次进行中时，列表里的选择与详情动作先让位，避免悄悄重排下一批。 */
     private boolean blockedByBatch() {
-        if (batch == null && !merging && !launching && !verifying && packPreview == null) {
+        if (batch == null && !merging && !launching && !verifying && previewJob == null) {
             return false;
         }
         toast(verifying ? "正在核对出纸，请稍等"
@@ -1451,7 +1309,7 @@ public final class MainActivity extends Activity {
             scan(true);
             return;
         }
-        // 知微已经把这一整批合成打印包时，直接用包：华为预览只开一次。
+        // 知微已经把这一整批合成打印包时，直接用包：打印预览只开一次。
         PrintPack cover = matches == null ? fullPack : null;
         if (cover != null) {
             startPackPrint(cover);
@@ -1482,10 +1340,6 @@ public final class MainActivity extends Activity {
             scan(true);
             return;
         }
-        if (!huaweiInstalled()) {
-            toast("没有找到华为智慧生活，无法打开打印机");
-            return;
-        }
         if (chosen.size() > 1 && mergePreferred) {
             startMerged(chosen);
         } else {
@@ -1494,141 +1348,338 @@ public final class MainActivity extends Activity {
     }
 
     private void startSequential(List<Paper> papers) {
-        if (scanning) {
-            toast("正在扫描纸单，请稍候");
-            return;
-        }
-        if (papers.isEmpty() || blockedByBatch()) {
-            return;
-        }
-        batch = Batch.sequential(papers);
-        selected.clear();
-        adapter.notifyDataSetChanged();
-        updateSelection();
-        launching = false;
-        verifying = false;
+        if (!ready() || papers.isEmpty()) return;
+        batch = new Batch(papers);
         launchNext();
     }
 
-    // ------------------------------------------------------------------ 合并
+    private boolean ready() {
+        if (scanning || recordError != null) {
+            toast(scanning ? "正在扫描纸单，请稍候" : "请先解决扫描错误");
+            return false;
+        }
+        return !blockedByBatch();
+    }
+
+    private void launchNext() {
+        prepare(Collections.singletonList(batch.current()), null, null, systemPreferred());
+    }
 
     private void startMerged(List<Paper> papers) {
-        if (scanning) {
-            toast("正在扫描纸单，请稍候");
-            return;
+        if (ready()) prepare(papers, null, null, systemPreferred());
+    }
+
+    private static List<Paper> members(PrintPack pack) {
+        List<Paper> papers = new ArrayList<>();
+        for (PrintPack.Item item : pack.items) {
+            if (item.paper != null && !item.stale) papers.add(item.paper);
         }
-        if (papers.isEmpty() || blockedByBatch()) {
-            return;
-        }
+        return papers;
+    }
+
+    private void startPackPrint(PrintPack pack) {
+        if (ready()) prepare(members(pack), pack, null, systemPreferred());
+    }
+
+    private boolean systemPreferred() {
+        return !huaweiInstalled() || getPreferences(MODE_PRIVATE).getBoolean("systemPrint", false);
+    }
+
+    private void prepare(List<Paper> papers, PrintPack pack, PrintJobs.Job retry, boolean system) {
+        final boolean merge = retry == null && pack == null && papers.size() > 1;
+        final int ticket = ++preparationGeneration;
+        final List<String> names = new ArrayList<>(selected);
         selected.clear();
-        merging = true;
-        final int ticket = ++mergeGeneration;
-        final List<String> names = new ArrayList<>();
-        for (Paper paper : papers) {
-            names.add(paper.name);
-        }
+        launching = true;
+        merging = merge;
         updateHeader();
-        status.setText("正在准备合并 " + papers.size() + " 份纸单…");
-        final int total = papers.size();
-        main.postDelayed(() -> {
-            if (ticket == mergeGeneration && merging) {
-                showMergeProgress(total);
-            }
+        status.setText(merge ? "正在合并纸单…" : "正在准备打印…");
+        if (merge) main.postDelayed(() -> {
+            if (ticket == preparationGeneration && merging) showMergeProgress(papers.size());
         }, 180);
         io.execute(() -> {
-            MergeJobs.Job job = null;
-            File output = null;
+            PrintJobs.Job job = null;
             try {
-                // 先把整批源文件 pin 住，知微清理不会在合并途中把它们删掉。
-                PaperStore.pinAll(this, papers);
-                for (Paper paper : papers) {
-                    if (!paper.file.isFile()
-                            || paper.file.lastModified() != paper.mtime
-                            || paper.file.length() != paper.size) {
-                        throw new IllegalStateException("文件在合并前变了：" + paper.name);
-                    }
-                }
-                job = MergeJobs.newJob(this, papers);
-                output = job.file(this);
-                List<File> files = new ArrayList<>();
-                for (Paper paper : papers) {
-                    files.add(paper.file);
-                }
-                final MergeJobs.Job pending = job;
-                PdfMerger.Result result = PdfMerger.merge(files, output,
-                        (done, count, name) -> {
-                            if (ticket == mergeGeneration) {
-                                main.post(() -> updateMergeProgress(ticket, done, count, name));
-                            }
-                        });
-                for (Paper paper : papers) {
-                    if (!paper.file.isFile()
-                            || paper.file.lastModified() != paper.mtime
-                            || paper.file.length() != paper.size) {
-                        throw new IllegalStateException("文件在合并途中变了：" + paper.name);
-                    }
-                }
-                pending.pages = result.pages;
-                MergeJobs.add(this, pending);
-                final MergeJobs.Job ready = pending;
-                final int pages = result.pages;
-                final long bytes = result.bytes;
+                job = retry != null ? PrintJobs.retry(this, retry, system)
+                        : PrintJobs.prepare(this, papers, pack, system,
+                        (done, count, name) -> main.post(() ->
+                                updateMergeProgress(ticket, done, count, name)));
+                if (ticket != preparationGeneration) throw new IllegalStateException("已取消");
+                PrintJobs.save(this, job);
+                PaperStore.reserve(job, retry);
+                if (retry != null) PrintJobs.remove(this, retry);
+                PrintJobs.Job ready = job;
                 main.post(() -> {
-                    if (isFinishing()) {
-                        MergeJobs.remove(this, ready);
-                        PaperStore.unpinAll(this, papers);
-                        merging = false;
-                        return;
-                    }
-                    if (ticket != mergeGeneration) {
-                        // 用户在合并完成前取消：把刚生成的缓存清掉，源纸单保持未打印。
-                        MergeJobs.remove(this, ready);
-                        PaperStore.unpinAll(this, papers);
-                        merging = false;
-                        restoreSelection(names);
-                        return;
-                    }
-                    merging = false;
+                    launching = merging = false;
                     dismissMergeSheet();
-                    batch = Batch.merged(ready, papers);
-                    selected.clear();
-                    adapter.notifyDataSetChanged();
-                    updateSelection();
-                    toast("已合并 " + pages + " 页 · " + bytesLabel(bytes));
-                    launchNext();
+                    if (isDestroyed() || isFinishing()) return;
+                    if (ticket != preparationGeneration) {
+                        restoreSelection(names);
+                        finishJob(ready, false, false, "");
+                        return;
+                    }
+                    if (!resumed) {
+                        leavePending();
+                        return;
+                    }
+                    preview(ready);
                 });
             } catch (Exception error) {
-                final MergeJobs.Job failed = job;
-                final String message = error.getMessage() == null
-                        ? error.toString() : error.getMessage();
-                try {
-                    if (failed != null) {
-                        MergeJobs.remove(this, failed);
-                    } else if (output != null) {
-                        //noinspection ResultOfMethodCallIgnored
-                        output.delete();
-                    }
-                    PaperStore.unpinAll(this, papers);
-                } catch (Exception ignored) {
-                    // 清理失败最多留下一个一小时后的孤儿缓存。
-                }
+                if (job != null) PrintJobs.remove(this, job);
                 main.post(() -> {
-                    if (isFinishing()) {
-                        merging = false;
-                        return;
-                    }
-                    if (ticket != mergeGeneration) {
-                        merging = false;
-                        restoreSelection(names);
-                        return;
-                    }
-                    merging = false;
+                    launching = merging = false;
+                    batch = null;
                     dismissMergeSheet();
+                    if (isDestroyed() || isFinishing()) return;
                     restoreSelection(names);
-                    showMergeFailed(message, papers);
+                    if (ticket != preparationGeneration) return;
+                    if (error instanceof PdfMerger.MergeException) {
+                        showMergeFailed(error.getMessage(), papers);
+                    } else {
+                        toast("未提交：" + error.getMessage());
+                        scan(true);
+                    }
                 });
             }
         });
+    }
+
+    private void preview(PrintJobs.Job job) {
+        previewJob = job;
+        status.setText("等待预览返回 · " + job.pages + " 页 · " + job.code());
+        try {
+            if (job.system) {
+                SystemPrint.launch(this, job, () -> main.post(() -> {
+                    if (previewJob == job && resumed && !isDestroyed()) review(job);
+                }));
+            } else {
+                Uri uri = PaperProvider.uriFor(job);
+                Intent intent = new Intent(Intent.ACTION_VIEW)
+                        .setClassName(HUAWEI_PKG, HUAWEI_ACTIVITY)
+                        .setDataAndType(uri, "application/pdf")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        .putExtra(Intent.EXTRA_TITLE, job.name);
+                intent.setClipData(ClipData.newRawUri(job.name, uri));
+                startActivityForResult(intent, REQ_PRINT);
+            }
+        } catch (Exception e) {
+            previewJob = null;
+            showReview(job, "未能打开预览，可切换打印方式或放弃", false);
+        }
+    }
+
+    private void showPending() {
+        if (scanning || blockedByBatch() || pendingJobs.isEmpty()) return;
+        if (pendingJobs.size() == 1) {
+            review(pendingJobs.get(0));
+            return;
+        }
+        LinearLayout body = ui.column();
+        Sheet sheet = sheet("选择待核对任务", body);
+        for (PrintJobs.Job job : pendingJobs) {
+            TextView row = ui.textButton(summary(job) + "\n" + job.title());
+            row.setOnClickListener(v -> {
+                sheet.dismiss();
+                review(job);
+            });
+            body.addView(row);
+        }
+        sheet.show();
+    }
+
+    private String summary(PrintJobs.Job job) {
+        return (job.system ? "系统" : "华为") + " · "
+                + new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(new Date(job.createdAt))
+                + " · " + job.pages + " 页 · " + job.code();
+    }
+
+    private void review(PrintJobs.Job job) {
+        previewJob = null;
+        boolean allowConfirmation = true;
+        String hint = "华为记录可能早于出纸，请先看实物";
+        if (job.system) {
+            try {
+                SystemPrint.Status state = SystemPrint.status(this, job);
+                hint = state.message;
+                allowConfirmation = state.allowConfirmation;
+            } catch (Exception unavailable) {
+                hint = "系统状态不可用";
+            }
+        }
+        showReview(job, hint, allowConfirmation);
+    }
+
+    private void showReview(PrintJobs.Job job, String hint, boolean allowConfirmation) {
+        if (isFinishing() || isDestroyed()) return;
+        LinearLayout body = ui.column();
+        body.setPadding(ui.dp(22), 0, ui.dp(22), 0);
+        body.addView(ui.text(summary(job), 14, ui.primary, true));
+        body.addView(ui.text(job.title(), 15, ui.onSurface, true));
+        TextView message = ui.text(hint, 14, ui.onSurfaceVariant, false);
+        message.setPadding(0, ui.dp(8), 0, ui.dp(8));
+        body.addView(message);
+        body.addView(ui.text(job.items.isEmpty() ? "没有可核对的当前成员，请在列表逐单核实。"
+                : "请核实目标打印机已输出全部 " + job.pages + " 页。部分出纸时，请在列表逐单标记。"
+                + "下列 " + job.items.size() + " 份仅在版本仍一致时写入。", 14, ui.onSurface, false));
+        for (PrintJobs.Item item : job.items) {
+            body.addView(ui.text(item.name, 12, ui.onSurfaceVariant, false));
+        }
+        Sheet sheet = sheet("出纸待核对", body);
+        sheet.dialog.setOnCancelListener(d -> leavePending());
+        if (allowConfirmation && !job.items.isEmpty()) {
+            TextView mark = ui.button("核实 " + job.pages + " 页出纸与设备", true);
+            mark.setOnClickListener(v -> {
+                sheet.dismiss();
+                confirmOutput(job);
+            });
+            sheet.actions.addView(mark);
+        }
+        TextView later = ui.textButton("稍后核对 · 保留任务");
+        later.setOnClickListener(v -> {
+            sheet.dismiss();
+            leavePending();
+        });
+        sheet.actions.addView(later);
+        TextView check = ui.textButton(job.system ? "刷新系统任务" : "查询本次华为记录（需 root）");
+        check.setOnClickListener(v -> {
+            if (job.system) {
+                sheet.dismiss();
+                review(job);
+                return;
+            }
+            check.setEnabled(false);
+            message.setText("正在读取本次记录…");
+            io.execute(() -> {
+                String result;
+                try {
+                    long t = PrintRecords.hint(this, job);
+                    result = t == 0 ? "没有唯一匹配的记录" : "华为记录 "
+                            + new SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(new Date(t))
+                            + " · 无设备和实际页数，请核对实物";
+                } catch (Exception e) {
+                    result = "记录不可用，请核对实物";
+                }
+                String text = result;
+                main.post(() -> {
+                    check.setEnabled(true);
+                    message.setText(text);
+                });
+            });
+        });
+        sheet.actions.addView(check);
+        TextView retry = ui.textButton("重试或换打印机");
+        retry.setOnClickListener(v -> {
+            sheet.dismiss();
+            chooseRetry(job);
+        });
+        sheet.actions.addView(retry);
+        boolean next = batch != null && batch.index + 1 < batch.papers.size();
+        TextView discard = ui.textButton(next ? "跳过这份，继续下一份" : "放弃任务 · 保留原状态");
+        discard.setOnClickListener(v -> {
+            sheet.dismiss();
+            finishJob(job, false, next, "");
+        });
+        sheet.actions.addView(discard);
+        sheet.show();
+    }
+
+    private void confirmOutput(PrintJobs.Job job) {
+        LinearLayout body = ui.column();
+        body.setPadding(ui.dp(22), 0, ui.dp(22), 0);
+        body.addView(ui.text(summary(job) + "\n" + job.title()
+                + "\n仅在亲自核实全部页数后确认。只选了部分页，请返回逐单标记。", 15, ui.onSurface, false));
+        EditText printer = new EditText(ui.context);
+        printer.setTextColor(ui.onSurface);
+        printer.setHintTextColor(ui.onSurfaceVariant);
+        printer.setHint("实际出纸设备（可选，例如仓库 X1）");
+        printer.setSingleLine();
+        printer.setTextSize(15);
+        printer.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(60)});
+        body.addView(printer);
+        Sheet sheet = sheet("确认本次出纸", body);
+        sheet.dialog.setOnCancelListener(d -> review(job));
+        TextView mark = ui.button("确认全部 " + job.pages + " 页已出纸", true);
+        mark.setOnClickListener(v -> {
+            sheet.dismiss();
+            finishJob(job, true, true, printer.getText().toString().trim());
+        });
+        sheet.actions.addView(mark);
+        TextView back = ui.textButton("返回核对");
+        back.setOnClickListener(v -> {
+            sheet.dismiss();
+            review(job);
+        });
+        sheet.actions.addView(back);
+        sheet.show();
+    }
+
+    private void chooseRetry(PrintJobs.Job job) {
+        TextView warning = ui.text("请先确认原任务已停止。重试将用新编号再次发送同一份 PDF，"
+                + "不会取消其他设备上的任务，可能重复出纸。", 15, ui.onSurface, false);
+        warning.setPadding(ui.dp(22), 0, ui.dp(22), 0);
+        Sheet sheet = sheet("重新提交 " + job.pages + " 页？", warning);
+        sheet.dialog.setOnCancelListener(d -> review(job));
+        for (boolean system : new boolean[]{false, true}) {
+            if (!system && !huaweiInstalled()) continue;
+            TextView action = ui.textButton(system ? "系统打印 · 选择设备" : "智慧生活 · 本地或远程");
+            action.setOnClickListener(v -> {
+                sheet.dismiss();
+                prepare(Collections.emptyList(), null, job, system);
+            });
+            sheet.actions.addView(action);
+        }
+        TextView back = ui.textButton("返回核对");
+        back.setOnClickListener(v -> {
+            sheet.dismiss();
+            review(job);
+        });
+        sheet.actions.addView(back);
+        sheet.show();
+    }
+
+    private void leavePending() {
+        batch = null;
+        updateSelection();
+        scan(true);
+    }
+
+    private void finishJob(PrintJobs.Job job, boolean confirmed, boolean advance, String printer) {
+        verifying = true;
+        io.execute(() -> {
+            try {
+                int count = PaperStore.finish(job, confirmed, printer);
+                PrintJobs.remove(this, job);
+                main.post(() -> {
+                    verifying = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    if (confirmed) toast("已确认 " + count + " 份"
+                            + (count < job.items.size() ? "，其余版本或状态已变化" : ""));
+                    if (advance && resumed && batch != null && batch.index + 1 < batch.papers.size()) {
+                        batch.index++;
+                        launchNext();
+                    } else {
+                        leavePending();
+                    }
+                });
+            } catch (Exception e) {
+                main.post(() -> {
+                    verifying = false;
+                    showReview(job, "状态写入失败，任务已保留：" + e.getMessage(), true);
+                });
+            }
+        });
+    }
+
+    private void stopQueue() {
+        if (launching) {
+            preparationGeneration++;
+            status.setText("正在取消本次准备…");
+        } else if (verifying) {
+            // 已提交的状态写入必须完成，只停止队列继续发送。
+            batch = null;
+        } else if (previewJob == null) {
+            leavePending();
+        }
     }
 
     private void restoreSelection(List<String> names) {
@@ -1666,7 +1717,7 @@ public final class MainActivity extends Activity {
         barParams.setMargins(0, ui.dp(14), 0, ui.dp(4));
         body.addView(mergeProgressBar, barParams);
         TextView note = ui.text("保留原 PDF 的矢量文字与条码，不栅格化；"
-                + "合并完成后只打开一次华为预览。", 12, ui.onSurfaceVariant, false);
+                + "合并完成后只打开一次打印预览。", 12, ui.onSurfaceVariant, false);
         note.setPadding(0, ui.dp(8), 0, 0);
         body.addView(note);
         mergeSheet = sheet("合并纸单", body);
@@ -1682,7 +1733,7 @@ public final class MainActivity extends Activity {
     }
 
     private void updateMergeProgress(int ticket, int done, int total, String name) {
-        if (ticket != mergeGeneration || mergeSheet == null) {
+        if (ticket != preparationGeneration || mergeSheet == null) {
             return;
         }
         if (mergeProgressBar != null) {
@@ -1705,7 +1756,7 @@ public final class MainActivity extends Activity {
 
     private void cancelMerge() {
         // 合并本身在 IO 线程上不能硬中断；把代次推进，完成时统一清缓存并恢复选择。
-        mergeGeneration++;
+        preparationGeneration++;
         dismissMergeSheet();
         selection.setText("正在取消合并…");
         selection.setClickable(false);
@@ -1720,7 +1771,7 @@ public final class MainActivity extends Activity {
         body.setPadding(ui.dp(22), ui.dp(4), ui.dp(22), ui.dp(8));
         body.addView(ui.text("这份合并没做成", 20, ui.onSurface, true));
         TextView detail = ui.text(message + "\n\n原始纸单都还在、状态仍是未打印。"
-                + "可以逐份打印，或在华为预览里一份一份点开始打印。",
+                + "可以逐份打印。",
                 14, ui.onSurfaceVariant, false);
         detail.setPadding(0, ui.dp(10), 0, 0);
         body.addView(detail);
@@ -1740,829 +1791,21 @@ public final class MainActivity extends Activity {
         sheet.show();
     }
 
-    private void launchNext() {
-        if (batch == null || launching) {
-            return;
-        }
-        if (batch.merged) {
-            launchMerged();
-            return;
-        }
-        if (batch.index >= batch.papers.size()) {
-            finishBatch("全部处理完了");
-            return;
-        }
-        final Paper paper = batch.current();
-        if (paper == null) {
-            finishBatch("全部处理完了");
-            return;
-        }
-        launching = true;
-        verifying = false;
-        updateBatchStatus();
-        io.execute(() -> {
-            Exception error = null;
-            try {
-                if (!paper.file.isFile()
-                        || paper.file.lastModified() != paper.mtime
-                        || paper.file.length() != paper.size) {
-                    throw new IllegalStateException("文件在打开前变了，已重新扫描");
-                }
-                PaperStore.pin(this, paper);
-            } catch (Exception e) {
-                error = e;
-            }
-            final Exception finalError = error;
-            main.post(() -> {
-                launching = false;
-                if (finalError != null) {
-                    stopBatch("无法准备打印", finalError.getMessage());
-                    return;
-                }
-                openPreview(paper);
-            });
-        });
-    }
-
-    private void launchMerged() {
-        if (batch == null || !batch.merged || batch.job == null) {
-            finishBatch(null);
-            return;
-        }
-        final MergeJobs.Job job = batch.job;
-        final File file = job.file(this);
-        if (!file.isFile() || file.length() < 1024) {
-            lostMergedFile("合并文件已不在缓存里，请重新选择纸单打印");
-            return;
-        }
-        launching = true;
-        verifying = false;
-        status.setText("正在打开华为预览 · " + batch.papers.size() + " 份合并"
-                + (batch.pages > 0 ? " · " + batch.pages + " 页" : ""));
-        updateSelection();
-        Uri uri = PaperProvider.uriFor(job);
-        try {
-            try (java.io.InputStream ignored = getContentResolver().openInputStream(uri)) {
-                if (ignored == null) {
-                    throw new IllegalStateException("合并纸单内容打不开");
-                }
-            }
-            grantUriPermission(HUAWEI_PKG, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setClassName(HUAWEI_PKG, HUAWEI_ACTIVITY);
-            intent.setDataAndType(uri, "application/pdf");
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            intent.setClipData(ClipData.newRawUri(job.name, uri));
-            intent.putExtra(Intent.EXTRA_TITLE, job.name);
-            waitingForPreview = true;
-            launching = false;
-            startActivityForResult(intent, REQ_PRINT);
-        } catch (ActivityNotFoundException error) {
-            waitingForPreview = false;
-            launching = false;
-            stopBatch("打不开华为打印预览",
-                    "请确认智慧生活 17+ 已安装，且 PrinterLauncherActivity 可用");
-        } catch (Exception error) {
-            waitingForPreview = false;
-            launching = false;
-            stopBatch("合并纸单打不开", error.getMessage());
-        }
-    }
-
-    private void lostMergedFile(String message) {
-        Batch current = batch;
-        if (current != null && current.job != null) {
-            PaperStore.unpinItems(this, current.job.items);
-            MergeJobs.remove(this, current.job);
-            pendingJobs.removeIf(job -> job.name.equals(current.job.name));
-        }
-        batch = null;
-        verifying = false;
-        waitingForPreview = false;
-        launching = false;
-        verifyGeneration++;
-        toast(message);
-        updateSelection();
-        updateHeader();
-        scan(true);
-    }
-
-    private void openPreview(Paper paper) {
-        Uri uri = PaperProvider.uriFor(paper);
-        try {
-            // 先自己读一次，确认 provider + 文件都在；再去拉起华为。
-            try (java.io.InputStream ignored = getContentResolver().openInputStream(uri)) {
-                if (ignored == null) {
-                    throw new IllegalStateException("纸单内容打不开");
-                }
-            }
-            grantUriPermission(HUAWEI_PKG, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setClassName(HUAWEI_PKG, HUAWEI_ACTIVITY);
-            intent.setDataAndType(uri, "application/pdf");
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            intent.setClipData(ClipData.newRawUri(paper.name, uri));
-            intent.putExtra(Intent.EXTRA_TITLE, paper.name);
-            waitingForPreview = true;
-            startActivityForResult(intent, REQ_PRINT);
-        } catch (ActivityNotFoundException error) {
-            waitingForPreview = false;
-            stopBatch("打不开华为打印预览",
-                    "请确认智慧生活 17+ 已安装，且 PrinterLauncherActivity 可用");
-        } catch (Exception error) {
-            waitingForPreview = false;
-            stopBatch("纸单打不开", error.getMessage());
-        }
-    }
-
-    private interface RecordWatcher {
-        void onFound(PrintRecords.Record record);
-
-        void onMissing(String reason);
-    }
-
-    /** 在 IO 线程上轮询 cv81.db；找到就走 found，超时走 missing。 */
-    private void watchRecord(String name, long since, int attempts, int ticket,
-                             RecordWatcher watcher) {
-        String lastError = null;
-        int failures = 0;
-        for (int attempt = 0; attempt < attempts; attempt++) {
-            if (ticket != verifyGeneration || isFinishing()) {
-                return;
-            }
-            try {
-                PrintRecords.Index latest = PrintRecords.read(this,
-                        Math.max(0, since - 10L * 60_000L));
-                PrintRecords.Record match = latest.find(name, since);
-                if (match != null) {
-                    watcher.onFound(match);
-                    return;
-                }
-                lastError = null;
-                failures = 0;
-            } catch (Exception error) {
-                failures++;
-                lastError = error.getMessage() == null
-                        ? error.toString() : error.getMessage();
-                if (failures >= 2) {
-                    break;
-                }
-            }
-            if (attempt + 1 >= attempts) {
-                break;
-            }
-            try {
-                Thread.sleep(750);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-        }
-        if (ticket == verifyGeneration && !isFinishing()) {
-            watcher.onMissing(lastError == null
-                    ? "cv81.db 里还没有这份文件的出纸记录" : lastError);
-        }
-    }
-
-    private void verifyBatch() {
-        if (batch == null) {
-            return;
-        }
-        if (verifying) {
-            return;
-        }
-        verifying = true;
-        final int ticket = ++verifyGeneration;
-        final Batch current = batch;
-        if (current.merged) {
-            status.setText("正在核对 cv81 出纸记录 · " + current.papers.size()
-                    + " 份合并" + (current.pages > 0 ? " · " + current.pages + " 页" : ""));
-            updateSelection();
-            io.execute(() -> watchRecord(current.job.name, current.job.createdAt,
-                    30, ticket, new RecordWatcher() {
-                        @Override
-                        public void onFound(PrintRecords.Record record) {
-                            completeMerged(current, record.time);
-                        }
-
-                        @Override
-                        public void onMissing(String reason) {
-                            main.post(() -> {
-                                if (ticket != verifyGeneration || isFinishing()) {
-                                    return;
-                                }
-                                verifying = false;
-                                showMergedUnconfirmed(reason);
-                            });
-                        }
-                    }));
-            return;
-        }
-        final Paper paper = current.current();
-        if (paper == null) {
-            verifying = false;
-            finishBatch(null);
-            return;
-        }
-        status.setText("正在核对 cv81 出纸记录 · 第 " + (current.index + 1)
-                + "/" + current.papers.size() + " 份");
-        updateBatchStatus();
-        io.execute(() -> watchRecord(paper.name, paper.mtime, 20, ticket,
-                new RecordWatcher() {
-                    @Override
-                    public void onFound(PrintRecords.Record record) {
-                        markOneAndAdvance(paper, record.time);
-                    }
-
-                    @Override
-                    public void onMissing(String reason) {
-                        main.post(() -> {
-                            if (ticket != verifyGeneration || isFinishing()) {
-                                return;
-                            }
-                            verifying = false;
-                            showSingleUnconfirmed(reason);
-                        });
-                    }
-                }));
-    }
-
-    private void completeMerged(Batch current, long printedAt) {
-        try {
-            PaperStore.markItems(this, current.job.items, printedAt, "cv81");
-            PaperStore.unpinItems(this, current.job.items);
-        } catch (Exception error) {
-            main.post(() -> {
-                verifying = false;
-                toast("已出纸，但打印状态写不进去：" + error.getMessage());
-                showMergedUnconfirmed("出纸记录已找到，但状态文件写不进去");
-            });
-            return;
-        }
-        MergeJobs.remove(this, current.job);
-        main.post(() -> {
-            verifying = false;
-            toast("已核对出纸 · " + current.papers.size() + " 份"
-                    + (current.pages > 0 ? " · " + current.pages + " 页" : ""));
-            applyPrintedBatch(current.papers, printedAt, "cv81");
-            pendingJobs.removeIf(job -> job.name.equals(current.job.name));
-            finishBatch(null);
-        });
-    }
-
-    private void markOneAndAdvance(Paper paper, long printedAt) {
-        try {
-            PaperStore.mark(this, paper, true, "cv81");
-            PaperStore.unpin(this, paper);
-        } catch (Exception error) {
-            main.post(() -> {
-                verifying = false;
-                toast("已出纸，但打印状态写不进去：" + error.getMessage());
-                showSingleUnconfirmed("出纸记录已找到，但状态文件写不进去");
-            });
-            return;
-        }
-        paper.printed = true;
-        paper.printedAt = printedAt;
-        paper.source = "cv81";
-        main.post(() -> {
-            verifying = false;
-            toast("已核对出纸 · " + paper.title());
-            applyPrintedToSnapshot(paper);
-            if (batch == null) {
-                return;
-            }
-            batch.index++;
-            if (batch.index < batch.papers.size()) {
-                main.postDelayed(this::launchNext, 380);
-            } else {
-                finishBatch("全部处理完了");
-            }
-        });
-    }
-
-    private void showMergedUnconfirmed(String reason) {
-        final Batch current = batch;
-        if (current == null || !current.merged) {
-            return;
-        }
-        status.setText("未确认 · " + current.papers.size() + " 份合并"
-                + (current.pages > 0 ? " · " + current.pages + " 页" : ""));
-        refreshList();
-        ScrollView scroll = new MaxScrollView(this,
-                Math.min(ui.dp(520), getResources().getDisplayMetrics().heightPixels / 2));
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(ui.dp(22), ui.dp(4), ui.dp(22), ui.dp(8));
-        body.setLayoutParams(new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        scroll.addView(body);
-        body.addView(ui.text("没有核对到合并打印记录", 20, ui.onSurface, true));
-        TextView who = ui.text(current.papers.size() + " 份纸单 · 合并为一份 PDF",
-                15, ui.onSurface, true);
-        who.setPadding(0, ui.dp(8), 0, 0);
-        body.addView(who);
-        TextView name = ui.text(current.job.name, 11, ui.onSurfaceVariant, false);
-        name.setPadding(0, ui.dp(3), 0, 0);
-        name.setTextIsSelectable(true);
-        body.addView(name);
-        TextView detail = ui.text(reason + "\n\n这 " + current.papers.size()
-                + " 份仍保持未打印。合并文件还在 App 私有缓存里，可以稍后重新核对；"
-                + "如果华为确实已经出纸，也可以一次把整批标为已打印。",
-                14, ui.onSurfaceVariant, false);
-        detail.setPadding(0, ui.dp(10), 0, 0);
-        body.addView(detail);
-
-        Sheet sheet = sheet("出纸未确认", scroll);
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.VERTICAL);
-        TextView retry = ui.button("重新核对", false);
-        retry.setOnClickListener(view -> {
-            sheet.dismiss();
-            verifyBatch();
-        });
-        TextView manual = ui.button("标记 " + current.papers.size() + " 份已打印并结束", true);
-        manual.setOnClickListener(view -> {
-            sheet.dismiss();
-            io.execute(() -> {
-                try {
-                    long now = System.currentTimeMillis();
-                    PaperStore.markAllAt(this, current.papers, now, "manual");
-                    PaperStore.unpinItems(this, current.job.items);
-                    MergeJobs.remove(this, current.job);
-                    main.post(() -> {
-                        verifying = false;
-                        toast("已手动标记 " + current.papers.size() + " 份为已打印");
-                        applyPrintedBatch(current.papers, now, "manual");
-                        pendingJobs.removeIf(job -> job.name.equals(current.job.name));
-                        finishBatch(null);
-                    });
-                } catch (Exception error) {
-                    main.post(() -> toast("状态写不进去：" + error.getMessage()));
-                }
-            });
-        });
-        TextView stop = ui.textButton("结束（保持未打印）");
-        stop.setOnClickListener(view -> {
-            sheet.dismiss();
-            stopBatch(null, null);
-        });
-        actions.addView(retry);
-        actions.addView(manual);
-        actions.addView(stop);
-        sheet.actions.addView(actions);
-        sheet.show();
-    }
-
-    private void showSingleUnconfirmed(String reason) {
-        final Batch current = batch;
-        if (current == null || current.merged) {
-            return;
-        }
-        final Paper pending = current.current();
-        if (pending == null) {
-            finishBatch(null);
-            return;
-        }
-        status.setText(String.format(Locale.CHINA, "未确认 · 第 %d/%d 份 · %s",
-                current.index + 1, current.papers.size(), pending.shortTitle()));
-        refreshList();
-        ScrollView scroll = new MaxScrollView(this,
-                Math.min(ui.dp(500), getResources().getDisplayMetrics().heightPixels / 2));
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(ui.dp(22), ui.dp(4), ui.dp(22), ui.dp(8));
-        body.setLayoutParams(new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        scroll.addView(body);
-
-        body.addView(ui.text("没有核对到出纸记录", 20, ui.onSurface, true));
-        TextView who = ui.text(pending.shortTitle(), 15, ui.onSurface, true);
-        who.setPadding(0, ui.dp(8), 0, 0);
-        body.addView(who);
-        TextView detail = ui.text(reason + "\n\n这份仍保持未打印。可以再等一会儿重新核对，"
-                + "或手动标记；继续下一份不会改变它的状态。", 14, ui.onSurfaceVariant, false);
-        detail.setPadding(0, ui.dp(10), 0, 0);
-        body.addView(detail);
-
-        Sheet sheet = sheet("出纸未确认", scroll);
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.VERTICAL);
-        TextView retry = ui.button("重新核对", false);
-        retry.setOnClickListener(view -> {
-            sheet.dismiss();
-            verifyBatch();
-        });
-        TextView manual = ui.button("标记已打印并继续", true);
-        manual.setOnClickListener(view -> {
-            sheet.dismiss();
-            io.execute(() -> {
-                try {
-                    PaperStore.mark(this, pending, true, "manual");
-                    PaperStore.unpin(this, pending);
-                    pending.printed = true;
-                    pending.printedAt = System.currentTimeMillis();
-                    pending.source = "manual";
-                    main.post(() -> {
-                        verifying = false;
-                        toast("已手动标记已打印");
-                        applyPrintedToSnapshot(pending);
-                        if (batch == null) {
-                            return;
-                        }
-                        batch.index++;
-                        if (batch.index < batch.papers.size()) {
-                            launchNext();
-                        } else {
-                            finishBatch("全部处理完了");
-                        }
-                    });
-                } catch (Exception error) {
-                    main.post(() -> toast("状态写不进去：" + error.getMessage()));
-                }
-            });
-        });
-        TextView skip = ui.textButton("继续下一份（保持未打印）");
-        skip.setVisibility(current.index + 1 < current.papers.size()
-                ? View.VISIBLE : View.GONE);
-        skip.setOnClickListener(view -> {
-            sheet.dismiss();
-            PaperStore.unpin(this, pending);
-            verifying = false;
-            if (batch == null) {
-                return;
-            }
-            batch.index++;
-            if (batch.index < batch.papers.size()) {
-                launchNext();
-            } else {
-                finishBatch("队列结束，未确认的仍为未打印");
-            }
-        });
-        TextView stop = ui.textButton("结束本次打印");
-        stop.setOnClickListener(view -> {
-            sheet.dismiss();
-            stopBatch(null, null);
-        });
-        actions.addView(retry);
-        actions.addView(manual);
-        actions.addView(skip);
-        actions.addView(stop);
-        sheet.actions.addView(actions);
-        sheet.show();
-    }
-
-    private void confirmStopBatch() {
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(ui.dp(22), ui.dp(4), ui.dp(22), ui.dp(8));
-        body.addView(ui.text("结束本次打印？", 20, ui.onSurface, true));
-        String text = batch != null && batch.merged
-                ? "已经核对出纸的会保留已打印；合并任务如果还没核对，"
-                + "这一批原始纸单仍为未打印。"
-                : "已经核对出纸的会保留已打印；当前这份如果没确认，仍为未打印。";
-        TextView detail = ui.text(text, 14, ui.onSurfaceVariant, false);
-        detail.setPadding(0, ui.dp(10), 0, 0);
-        body.addView(detail);
-        Sheet sheet = sheet("打印", body);
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.VERTICAL);
-        TextView stop = ui.button("结束打印", true);
-        stop.setOnClickListener(view -> {
-            sheet.dismiss();
-            stopBatch(null, null);
-        });
-        TextView cancel = ui.textButton("继续打印");
-        cancel.setOnClickListener(view -> sheet.dismiss());
-        actions.addView(stop);
-        actions.addView(cancel);
-        sheet.actions.addView(actions);
-        sheet.show();
-    }
-
-    private void stopBatch(String title, String detail) {
-        Batch current = batch;
-        boolean previewOpen = waitingForPreview;
-        batch = null;
-        if (current != null) {
-            if (current.merged) {
-                if (!previewOpen) {
-                    // 合并文件还没交给华为，或已经返回但没确认；结束就清掉任务。
-                    PaperStore.unpinItems(this, current.job.items);
-                    MergeJobs.remove(this, current.job);
-                    pendingJobs.removeIf(job -> job.name.equals(current.job.name));
-                }
-                // previewOpen 时保留任务与 pin：用户可能已经在华为里点了打印，
-                // 回到 App 后还能用横幅补核对，不会漏记整批。
-            } else {
-                Paper paper = current.current();
-                if (paper != null) {
-                    PaperStore.unpin(this, paper);
-                }
-            }
-        }
-        verifying = false;
-        waitingForPreview = false;
-        launching = false;
-        verifyGeneration++;
-        if (title != null) {
-            toast(detail == null ? title : title + "：" + detail);
-        }
-        updateSelection();
-        updateHeader();
-        scan(true);
-    }
-
-    private void finishBatch(String message) {
-        batch = null;
-        verifying = false;
-        waitingForPreview = false;
-        launching = false;
-        verifyGeneration++;
-        if (message != null) {
-            toast(message);
-        }
-        updateSelection();
-        updateHeader();
-        scan(true);
-    }
-
-    private void applyPrintedToSnapshot(Paper paper) {
-        if (snapshot == null) {
-            return;
-        }
-        snapshot.unprinted.removeIf(item -> item.name.equals(paper.name));
-        boolean exists = false;
-        for (Paper item : snapshot.printed) {
-            if (item.name.equals(paper.name)) {
-                exists = true;
-                break;
-            }
-        }
-        if (!exists) {
-            snapshot.printed.add(paper);
-        }
-        snapshot.printed.sort((left, right) -> Long.compare(
-                right.printedAt > 0 ? right.printedAt : right.mtime,
-                left.printedAt > 0 ? left.printedAt : left.mtime));
-        updateHeader();
-    }
-
-    private void applyPrintedBatch(List<Paper> papers, long printedAt, String source) {
-        for (Paper paper : papers) {
-            paper.printed = true;
-            paper.printedAt = printedAt;
-            paper.source = source;
-        }
-        if (snapshot != null) {
-            Set<String> names = new HashSet<>();
-            for (Paper paper : papers) {
-                names.add(paper.name);
-            }
-            snapshot.unprinted.removeIf(item -> names.contains(item.name));
-            Set<String> existing = new HashSet<>();
-            for (Paper item : snapshot.printed) {
-                existing.add(item.name);
-            }
-            for (Paper paper : papers) {
-                if (!existing.contains(paper.name)) {
-                    snapshot.printed.add(paper);
-                    existing.add(paper.name);
-                }
-            }
-            snapshot.printed.sort((left, right) -> Long.compare(
-                    right.printedAt > 0 ? right.printedAt : right.mtime,
-                    left.printedAt > 0 ? left.printedAt : left.mtime));
-        }
-        updateHeader();
-    }
-
-    private void updateBatchStatus() {
-        if (batch == null) {
-            return;
-        }
-        if (batch.merged) {
-            status.setText("正在等待华为预览 · " + batch.papers.size() + " 份合并"
-                    + (batch.pages > 0 ? " · " + batch.pages + " 页" : ""));
-        } else {
-            Paper paper = batch.current();
-            if (paper == null) {
-                return;
-            }
-            status.setText(String.format(Locale.CHINA,
-                    "第 %d/%d 份 · %s · 等待华为预览返回",
-                    batch.index + 1, batch.papers.size(), paper.shortTitle()));
-        }
-        updateSelection();
-    }
-
-    // ------------------------------------------------------------------ 打印包
-
-    /** 打开知微生成的打印包：只拉起一次华为预览，返回后按包名核对整批。 */
-    private void startPackPrint(PrintPack pack) {
-        if (pack == null || blockedByBatch()) {
-            return;
-        }
-        if (scanning) {
-            toast("正在扫描纸单，请稍候");
-            return;
-        }
-        if (!huaweiInstalled()) {
-            toast("没有找到华为智慧生活，无法打开打印机");
-            return;
-        }
-        if (!pack.file.isFile() || pack.file.length() < 1024) {
-            toast("打印包文件已不在目录里，重新扫描");
-            scan(true);
-            return;
-        }
-        selected.clear();
-        adapter.notifyDataSetChanged();
-        launching = true;
-        status.setText("正在打开打印包 · " + pack.count() + " 份"
-                + (pack.pages > 0 ? " · " + pack.pages + " 页" : ""));
-        updateSelection();
-        io.execute(() -> {
-            Exception error = null;
-            try {
-                PaperStore.pinPack(this, pack);
-            } catch (Exception e) {
-                error = e;
-            }
-            final Exception finalError = error;
-            main.post(() -> {
-                launching = false;
-                if (isFinishing() || isDestroyed()) return;
-                if (finalError != null) {
-                    updateHeader();
-                    toast("无法准备打印包：" + finalError.getMessage());
-                    return;
-                }
-                Uri uri = PaperProvider.uriFor(pack);
-                try {
-                    try (java.io.InputStream ignored = getContentResolver()
-                            .openInputStream(uri)) {
-                        if (ignored == null) {
-                            throw new IllegalStateException("打印包内容打不开");
-                        }
-                    }
-                    grantUriPermission(HUAWEI_PKG, uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    Intent intent = new Intent(Intent.ACTION_VIEW);
-                    intent.setClassName(HUAWEI_PKG, HUAWEI_ACTIVITY);
-                    intent.setDataAndType(uri, "application/pdf");
-                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    intent.setClipData(ClipData.newRawUri(pack.name, uri));
-                    intent.putExtra(Intent.EXTRA_TITLE, pack.name);
-                    packPreview = pack;
-                    startActivityForResult(intent, REQ_PRINT);
-                } catch (ActivityNotFoundException e) {
-                    packPreview = null;
-                    io.execute(() -> PaperStore.unpinPack(this, pack));
-                    updateHeader();
-                    toast("打不开华为打印预览，请确认智慧生活 17+ 已安装");
-                } catch (Exception e) {
-                    packPreview = null;
-                    io.execute(() -> PaperStore.unpinPack(this, pack));
-                    updateHeader();
-                    toast("打印包打不开：" + e.getMessage());
-                }
-            });
-        });
-    }
-
-    private void verifyPack(PrintPack pack) {
-        if (pack == null || verifying) {
-            return;
-        }
-        verifying = true;
-        final int ticket = ++verifyGeneration;
-        long since = pack.created > 0 ? pack.created * 1000L
-                : Math.max(0, pack.mtime - 5_000L);
-        status.setText("正在核对打印包出纸记录 · " + pack.count() + " 份"
-                + (pack.pages > 0 ? " · " + pack.pages + " 页" : ""));
-        io.execute(() -> watchRecord(pack.name, since, 30, ticket,
-                new RecordWatcher() {
-                    @Override
-                    public void onFound(PrintRecords.Record record) {
-                        if (!pack.manifest) {
-                            PaperStore.unpinPack(MainActivity.this, pack);
-                            main.post(() -> {
-                                verifying = false;
-                                toast("已返回 · 这个包缺少成员清单，请在纸单列表手动标记");
-                                scan(true);
-                            });
-                            return;
-                        }
-                        int marked;
-                        try {
-                            marked = PaperStore.markPackItems(MainActivity.this, pack,
-                                    record.time, "cv81");
-                            PaperStore.unpinPack(MainActivity.this, pack);
-                        } catch (Exception error) {
-                            main.post(() -> {
-                                verifying = false;
-                                toast("已出纸，但打印状态写不进去："
-                                        + error.getMessage());
-                                showPackUnconfirmed(pack,
-                                        "出纸记录已找到，但状态文件写不进去");
-                            });
-                            return;
-                        }
-                        final int done = marked;
-                        main.post(() -> {
-                            verifying = false;
-                            String text = "已核对打印包 · 记下 " + done + " 份"
-                                    + (pack.pages > 0 ? " · " + pack.pages + " 页" : "");
-                            if (done < pack.count() && !pack.staleUnprinted().isEmpty()) {
-                                text += "；其余源文件已更新，保持未打印";
-                            }
-                            toast(text);
-                            scan(true);
-                        });
-                    }
-
-                    @Override
-                    public void onMissing(String reason) {
-                        main.post(() -> {
-                            if (ticket != verifyGeneration || isFinishing()) {
-                                return;
-                            }
-                            verifying = false;
-                            showPackUnconfirmed(pack, reason);
-                        });
-                    }
-                }));
-    }
-
-    private void showPackUnconfirmed(PrintPack pack, String reason) {
-        status.setText("未确认 · 打印包 " + pack.count() + " 份");
-        refreshList();
-        ScrollView scroll = new MaxScrollView(this,
-                Math.min(ui.dp(520), getResources().getDisplayMetrics().heightPixels / 2));
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(ui.dp(22), ui.dp(4), ui.dp(22), ui.dp(8));
-        body.setLayoutParams(new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        scroll.addView(body);
-        body.addView(ui.text("没有核对到打印包记录", 20, ui.onSurface, true));
-        TextView who = ui.text(pack.count() + " 份纸单"
-                + (pack.pages > 0 ? " · " + pack.pages + " 页" : ""),
-                15, ui.onSurface, true);
-        who.setPadding(0, ui.dp(8), 0, 0);
-        body.addView(who);
-        TextView name = ui.text(pack.name, 11, ui.onSurfaceVariant, false);
-        name.setPadding(0, ui.dp(3), 0, 0);
-        name.setTextIsSelectable(true);
-        body.addView(name);
-        TextView detail = ui.text(reason + "\n\n成员纸单仍保持未打印。打印包还在目录里，"
-                + "可以稍后重新核对；如果华为确实已经出纸，也可以一次把整包标为已打印。",
-                14, ui.onSurfaceVariant, false);
-        detail.setPadding(0, ui.dp(10), 0, 0);
-        body.addView(detail);
-        Sheet sheet = sheet("打印包未确认", scroll);
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.VERTICAL);
-        TextView retry = ui.button("重新核对", false);
-        retry.setOnClickListener(view -> {
-            sheet.dismiss();
-            verifyPack(pack);
-        });
-        TextView manual = ui.button("标记整包已打印", true);
-        manual.setOnClickListener(view -> {
-            sheet.dismiss();
-            manualMarkPack(pack);
-        });
-        TextView close = ui.textButton("关闭（保持未打印）");
-        close.setOnClickListener(view -> {
-            sheet.dismiss();
-            PaperStore.unpinPack(this, pack);
-            scan(true);
-        });
-        actions.addView(retry);
-        actions.addView(manual);
-        actions.addView(close);
-        sheet.actions.addView(actions);
-        sheet.show();
-    }
-
     private void manualMarkPack(PrintPack pack) {
+        if (!ready()) return;
         io.execute(() -> {
             try {
-                long now = System.currentTimeMillis();
-                int marked = PaperStore.markPackItems(this, pack, now, "manual");
-                PaperStore.unpinPack(this, pack);
+                List<Paper> current = members(pack);
+                if (!PrintJobs.matches(pack.file, pack.mtime, pack.size)) {
+                    throw new IllegalStateException("打印包已变化，请重新扫描");
+                }
+                PaperStore.markAll(this, current, true, "manual");
                 main.post(() -> {
-                    String text = "已手动标记 " + marked + " 份为已打印";
-                    if (marked < pack.count() && !pack.staleUnprinted().isEmpty()) {
-                        text += "；其余源文件已更新，保持未打印";
-                    }
-                    toast(text);
+                    toast("已手动标记 " + current.size() + " 份");
                     scan(true);
                 });
-            } catch (Exception error) {
-                main.post(() -> toast("状态写不进去：" + error.getMessage()));
+            } catch (Exception e) {
+                main.post(() -> toast(e.getMessage()));
             }
         });
     }
@@ -2580,8 +1823,8 @@ public final class MainActivity extends Activity {
         body.addView(desc);
 
         if (!pack.manifest) {
-            TextView warn = ui.text("索引里缺少这个包的成员清单。仍然可以在华为预览里打印，"
-                    + "但打印后无法自动把成员标为已打印。", 13,
+            TextView warn = ui.text("索引里缺少这个包的成员清单。仍然可以在打印预览里打印，"
+                    + "请在列表逐单核对，无法整包标记。", 13,
                     ui.onWarningContainer, false);
             warn.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9));
             warn.setBackground(ui.rounded(ui.warningContainer, M3.RADIUS_M));
@@ -2593,7 +1836,7 @@ public final class MainActivity extends Activity {
         } else if (pack.stale) {
             TextView warn = ui.text("有 " + pack.staleCount() + " 份源文件的目录版本与包内不一致，"
                     + "包里仍是当时那一版。"
-                    + "打印后只记仍与包内一致的成员，新版本会留在未打印列表里。",
+                    + "核实出纸后只记仍与包内一致的成员，新版本会留在未打印列表里。",
                     13, ui.onWarningContainer, false);
             warn.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9));
             warn.setBackground(ui.rounded(ui.warningContainer, M3.RADIUS_M));
@@ -2630,7 +1873,7 @@ public final class MainActivity extends Activity {
         });
         actions.addView(print);
         List<PrintPack.Item> remaining = pack.currentUnprinted();
-        if (!pack.stale && remaining.size() > 0 && !pack.printed
+        if (remaining.size() > 0 && !pack.printed
                 && remaining.size() < pack.count()) {
             TextView rest = ui.button("只打剩余 " + remaining.size() + " 份", false);
             rest.setOnClickListener(view -> {
@@ -2654,8 +1897,9 @@ public final class MainActivity extends Activity {
             });
             actions.addView(rest);
         }
-        if (pack.manifest && !pack.printed) {
-            TextView mark = ui.textButton("标记整包已打印");
+        int currentCount = members(pack).size();
+        if (!pack.printed && currentCount > 0) {
+            TextView mark = ui.textButton("手动标记当前版本 " + currentCount + " 份已打印");
             mark.setOnClickListener(view -> {
                 sheet.dismiss();
                 manualMarkPack(pack);
@@ -2667,130 +1911,6 @@ public final class MainActivity extends Activity {
         actions.addView(close);
         sheet.actions.addView(actions);
         sheet.show();
-    }
-
-    // ------------------------------------------------------------------ 合并任务恢复
-
-    private void verifyPendingJob(MergeJobs.Job job) {
-        if (job == null || batch != null || merging || verifying || launching) {
-            return;
-        }
-        verifying = true;
-        final int ticket = ++verifyGeneration;
-        status.setText("正在核对合并任务 · " + job.count() + " 份");
-        io.execute(() -> watchRecord(job.name, job.createdAt, 20, ticket,
-                new RecordWatcher() {
-                    @Override
-                    public void onFound(PrintRecords.Record record) {
-                        try {
-                            PaperStore.markItems(MainActivity.this, job.items, record.time, "cv81");
-                            PaperStore.unpinItems(MainActivity.this, job.items);
-                            MergeJobs.remove(MainActivity.this, job);
-                        } catch (Exception error) {
-                            main.post(() -> {
-                                verifying = false;
-                                toast("状态写不进去：" + error.getMessage());
-                                showJobUnconfirmed(job, "出纸记录已找到，但状态文件写不进去");
-                            });
-                            return;
-                        }
-                        main.post(() -> {
-                            verifying = false;
-                            pendingJobs.removeIf(item -> item.name.equals(job.name));
-                            toast("已补记 " + job.count() + " 份纸单");
-                            scan(true);
-                        });
-                    }
-
-                    @Override
-                    public void onMissing(String reason) {
-                        main.post(() -> {
-                            if (ticket != verifyGeneration || isFinishing()) {
-                                return;
-                            }
-                            verifying = false;
-                            showJobUnconfirmed(job, reason);
-                        });
-                    }
-                }));
-    }
-
-    private void showJobUnconfirmed(MergeJobs.Job job, String reason) {
-        ScrollView scroll = new MaxScrollView(this,
-                Math.min(ui.dp(520), getResources().getDisplayMetrics().heightPixels / 2));
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(ui.dp(22), ui.dp(4), ui.dp(22), ui.dp(8));
-        body.setLayoutParams(new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        scroll.addView(body);
-        body.addView(ui.text("还没有核对到这次合并打印", 20, ui.onSurface, true));
-        TextView who = ui.text(job.count() + " 份纸单"
-                + (job.pages > 0 ? " · " + job.pages + " 页" : ""), 15, ui.onSurface, true);
-        who.setPadding(0, ui.dp(8), 0, 0);
-        body.addView(who);
-        TextView detail = ui.text(reason + "\n\n原始纸单仍保持未打印。可以稍后重新核对；"
-                + "如果确认已经出纸，也可以一次把整批标为已打印。",
-                14, ui.onSurfaceVariant, false);
-        detail.setPadding(0, ui.dp(10), 0, 0);
-        body.addView(detail);
-        Sheet sheet = sheet("出纸未确认", scroll);
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.VERTICAL);
-        TextView retry = ui.button("重新核对", false);
-        retry.setOnClickListener(view -> {
-            sheet.dismiss();
-            verifyPendingJob(job);
-        });
-        TextView manual = ui.button("标记 " + job.count() + " 份已打印", true);
-        manual.setOnClickListener(view -> {
-            sheet.dismiss();
-            io.execute(() -> {
-                try {
-                    long now = System.currentTimeMillis();
-                    PaperStore.markItems(this, job.items, now, "manual");
-                    PaperStore.unpinItems(this, job.items);
-                    MergeJobs.remove(this, job);
-                    main.post(() -> {
-                        pendingJobs.removeIf(item -> item.name.equals(job.name));
-                        toast("已标记 " + job.count() + " 份为已打印");
-                        scan(true);
-                    });
-                } catch (Exception error) {
-                    main.post(() -> toast("状态写不进去：" + error.getMessage()));
-                }
-            });
-        });
-        TextView discard = ui.textButton("放弃核对（保持未打印）");
-        discard.setOnClickListener(view -> {
-            sheet.dismiss();
-            abandonPendingJob(job);
-        });
-        actions.addView(retry);
-        actions.addView(manual);
-        actions.addView(discard);
-        sheet.actions.addView(actions);
-        sheet.show();
-    }
-
-    private void abandonPendingJob(MergeJobs.Job job) {
-        if (job == null || batch != null || merging) {
-            return;
-        }
-        if (verifying) {
-            toast("正在核对，请稍等");
-            return;
-        }
-        io.execute(() -> {
-            PaperStore.unpinItems(this, job.items);
-            MergeJobs.remove(this, job);
-            main.post(() -> {
-                pendingJobs.removeIf(item -> item.name.equals(job.name));
-                toast("已放弃这次合并任务的核对，原始纸单仍为未打印");
-                updateHeader();
-                scan(true);
-            });
-        });
     }
 
     // ------------------------------------------------------------------ 设置与纸单动作
@@ -2823,19 +1943,22 @@ public final class MainActivity extends Activity {
         addSetting(body, "纸单目录", PaperStore.root().getAbsolutePath(),
                 "文件访问", PaperStore.storageAllowed(this) ? "已授予" : "未授予",
                 PaperStore.storageAllowed(this) ? null : "授予", () -> openStorageSettings());
-        addSetting(body, "Root", localRoot ? "已就绪" : "未就绪",
-                "华为智慧生活", huaweiInstalled() ? "已安装" : "未找到",
-                localRoot ? "重新检查" : "检查 root", this::checkRootNow);
-        addSetting(body, "打印记录", recordError == null
-                        ? (recordCount < 0 ? "尚未读取" : "最近读取 " + recordCount + " 条")
-                        : recordError,
+        boolean system = systemPreferred();
+        addSetting(body, "默认打印方式", system ? "系统打印 · 选择局域网打印机" : "智慧生活 · 本地或远程",
+                "智慧生活预览", huaweiInstalled() ? "可用" : "不可用，请使用系统打印",
+                huaweiInstalled() ? (system ? "切换到智慧生活" : "切换到系统打印") : null, () -> {
+                    if (blockedByBatch()) return;
+                    getPreferences(MODE_PRIVATE).edit().putBoolean("systemPrint", !system).apply();
+                    sheet.dismiss();
+                    updateHeader();
+                });
+        addSetting(body, "出纸核对", "打印后核实设备和全部页数。华为历史仅供参考，按需读取。",
                 "版本", versionName(), null, null);
-        boolean canClearMerge = pendingJobs.isEmpty() && batch == null && !merging;
-        addSetting(body, "合并打印", "多选时自动拼成一份 PDF；华为预览里只点一次「开始打印」",
-                "合并缓存", pendingJobs.size() + " 个待核对任务 · "
-                        + bytesLabel(MergeJobs.cacheBytes(this)),
-                canClearMerge ? "清理缓存" : null,
-                canClearMerge ? this::confirmClearMergeCache : null);
+        addSetting(body, "待核对任务", pendingJobs.size() + " 个 · 私有快照保留 48 小时",
+                null, null, pendingJobs.isEmpty() ? null : "核对", () -> {
+                    sheet.dismiss();
+                    showPending();
+                });
         if (snapshot != null) {
             int pendingPacks = 0;
             for (PrintPack pack : snapshot.packs) {
@@ -2844,7 +1967,7 @@ public final class MainActivity extends Activity {
                 }
             }
             addSetting(body, "打印包", "知微把同一批纸单合成一份 PDF，放到 打印包/；"
-                            + "这里点一次就能整批出纸，核对后自动回写成员状态。",
+                            + "这里点一次打开整包预览，核对后回写当前版本的成员状态。",
                     "当前", snapshot.packs.size() + " 个 · " + pendingPacks + " 个待打印",
                     null, null);
         }
@@ -2874,41 +1997,6 @@ public final class MainActivity extends Activity {
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.VERTICAL);
         actions.addView(close);
-        sheet.actions.addView(actions);
-        sheet.show();
-    }
-
-    private void confirmClearMergeCache() {
-        if (batch != null || merging || verifying || !pendingJobs.isEmpty()) {
-            toast("还有正在使用的合并任务，暂时不能清缓存");
-            return;
-        }
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(ui.dp(22), ui.dp(4), ui.dp(22), ui.dp(8));
-        body.addView(ui.text("清理合并缓存？", 20, ui.onSurface, true));
-        TextView detail = ui.text("只删除 App 私有目录里的合并 PDF，原始纸单和打印状态都不受影响。"
-                + "当前没有待核对任务。", 14, ui.onSurfaceVariant, false);
-        detail.setPadding(0, ui.dp(10), 0, 0);
-        body.addView(detail);
-        Sheet sheet = sheet("合并缓存", body);
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.VERTICAL);
-        TextView clear = ui.button("清理 " + bytesLabel(MergeJobs.cacheBytes(this)), true);
-        clear.setOnClickListener(view -> {
-            sheet.dismiss();
-            io.execute(() -> {
-                MergeJobs.clearAll(this);
-                main.post(() -> {
-                    toast("已清理合并缓存");
-                    updateHeader();
-                });
-            });
-        });
-        TextView cancel = ui.textButton("取消");
-        cancel.setOnClickListener(view -> sheet.dismiss());
-        actions.addView(clear);
-        actions.addView(cancel);
         sheet.actions.addView(actions);
         sheet.show();
     }
@@ -3021,6 +2109,9 @@ public final class MainActivity extends Activity {
         secondRow.addView(factCell("方向", paper.direction.isEmpty() ? "—" : paper.direction),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         body.addView(secondRow);
+        if (paper.printed && !paper.receipt.isEmpty()) {
+            body.addView(factCell("出纸核对", paper.receipt));
+        }
         TextView pathLabel = ui.label("位置");
         pathLabel.setPadding(0, ui.dp(10), 0, 0);
         body.addView(pathLabel);
@@ -3279,16 +2370,11 @@ public final class MainActivity extends Activity {
 
     private boolean huaweiInstalled() {
         try {
-            getPackageManager().getActivityInfo(
+            android.content.pm.ActivityInfo info = getPackageManager().getActivityInfo(
                     new ComponentName(HUAWEI_PKG, HUAWEI_ACTIVITY), 0);
-            return true;
+            return info.enabled && info.applicationInfo.enabled && info.exported;
         } catch (Exception ignored) {
-            try {
-                getPackageManager().getPackageInfo(HUAWEI_PKG, 0);
-                return true;
-            } catch (Exception error) {
-                return false;
-            }
+            return false;
         }
     }
 
@@ -3296,7 +2382,7 @@ public final class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
-            return "1.6.0";
+            return "未知";
         }
     }
 
@@ -3305,16 +2391,6 @@ public final class MainActivity extends Activity {
             return;
         }
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
-    }
-
-    private String bytesLabel(long bytes) {
-        if (bytes < 1024) {
-            return bytes + " B";
-        }
-        if (bytes < 1024 * 1024) {
-            return String.format(Locale.CHINA, "%.0f KB", bytes / 1024.0);
-        }
-        return String.format(Locale.CHINA, "%.1f MB", bytes / (1024.0 * 1024.0));
     }
 
     private static FrameLayout.LayoutParams match() {

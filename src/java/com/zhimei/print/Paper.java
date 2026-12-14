@@ -63,6 +63,7 @@ final class Paper {
 
     boolean printed;
     String source = "";
+    String receipt = "";
     long printedAt;
     boolean manualUnprinted;
     long pinnedUntil;
