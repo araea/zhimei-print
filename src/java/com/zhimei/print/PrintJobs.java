@@ -82,14 +82,17 @@ final class PrintJobs {
         final String name;
         final long createdAt;
         final boolean system;
+        /** 每份纸单连续排几份；打印包由知微排好，固定为 1。 */
+        final int copies;
         final List<Item> items = new ArrayList<>();
         String pack = "";
         long packTime, packSize;
         String hash;
         int pages;
 
-        Job(boolean system) {
+        Job(boolean system, int copies) {
             this.system = system;
+            this.copies = copies < 1 ? 1 : Math.min(copies, PdfMerger.MAX_COPIES);
             name = PREFIX + UUID.randomUUID() + ".pdf";
             createdAt = System.currentTimeMillis();
         }
@@ -98,6 +101,7 @@ final class PrintJobs {
             name = o.getString("name");
             createdAt = o.getLong("created");
             system = o.getBoolean("system");
+            copies = o.optInt("copies", 1);
             pack = o.getString("pack");
             packTime = o.getLong("packTime");
             packSize = o.getLong("packSize");
@@ -111,15 +115,22 @@ final class PrintJobs {
                 items.add(item);
             }
             if (!validName(name) || hash.isEmpty() || pages <= 0 || createdAt <= 0
+                    || copies < 1 || copies > PdfMerger.MAX_COPIES
                     || (pack.isEmpty() ? items.isEmpty() : !PrintPack.validName(pack))) {
                 throw new IOException("任务清单不完整");
             }
         }
 
         String code() { return PrintJobs.code(name); }
+
+        /** 打印份数的短标记：1 份时什么都不加。 */
+        String copiesLabel() { return copies > 1 ? " ×" + copies : ""; }
+
         String title() {
-            return !pack.isEmpty() ? pack : items.size() == 1 ? items.get(0).name
-                    : "合并 " + items.size() + " 份";
+            if (!pack.isEmpty()) return pack;
+            if (items.size() == 1) return items.get(0).name;
+            return "合并 " + items.size() + " 份"
+                    + (copies > 1 ? " · 打印份数 " + copies : "");
         }
         File file(Context c) { return new File(dir(c), name); }
         File manifest(Context c) { return new File(dir(c), name + ".json"); }
@@ -130,6 +141,7 @@ final class PrintJobs {
             for (Item item : items) a.put(item.json());
             return new JSONObject().put("name", name).put("created", createdAt)
                     .put("system", system).put("pages", pages).put("items", a)
+                    .put("copies", copies)
                     .put("pack", pack).put("packTime", packTime).put("packSize", packSize)
                     .put("sha256", hash);
         }
@@ -157,9 +169,11 @@ final class PrintJobs {
     }
 
     // 准备阶段失败只留下可清理的临时文件，禁止发送残缺文档。
-    static Job prepare(Context c, List<Paper> papers, PrintPack pack, boolean system,
+    static Job prepare(Context c, List<Paper> papers, PrintPack pack, boolean system, int copies,
                        PdfMerger.Progress progress) throws Exception {
-        Job job = new Job(system);
+        // 打印包已经是知微按份数排好的成品，原样出纸，不再重复放大。
+        int copyCount = pack != null ? 1 : Math.max(1, Math.min(copies, PdfMerger.MAX_COPIES));
+        Job job = new Job(system, copyCount);
         if (!dir(c).isDirectory() && !dir(c).mkdirs()) throw new IOException("无法建立任务目录");
         File out = job.file(c);
         try {
@@ -178,11 +192,11 @@ final class PrintJobs {
                 if (!matches(pack.file, pack.mtime, pack.size)) throw new IOException("打印包已变化");
                 java.nio.file.Files.copy(pack.file.toPath(), out.toPath());
                 expected = pack.pages;
-            } else if (inputs.size() == 1) {
+            } else if (inputs.size() == 1 && copyCount == 1) {
                 java.nio.file.Files.copy(inputs.get(0).toPath(), out.toPath());
                 expected = 0;
             } else {
-                expected = PdfMerger.merge(inputs, out, progress).pages;
+                expected = PdfMerger.merge(inputs, out, copyCount, progress).pages;
             }
             try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(out, ParcelFileDescriptor.MODE_READ_ONLY);
                  PdfRenderer pdf = new PdfRenderer(fd)) {
@@ -192,7 +206,8 @@ final class PrintJobs {
                 throw new IOException("PDF 与清单页数不符");
             }
             job.hash = digest(out);
-            if (pack == null && inputs.size() == 1 && !job.hash.equals(job.items.get(0).hash)) {
+            if (pack == null && inputs.size() == 1 && copyCount == 1
+                    && !job.hash.equals(job.items.get(0).hash)) {
                 throw new IOException("纸单在复制时变化");
             }
             checkSources(job);
@@ -214,7 +229,7 @@ final class PrintJobs {
     static Job retry(Context c, Job old, boolean system) throws Exception {
         checkSources(old);
         if (!old.hash.equals(digest(old.file(c)))) throw new IOException("快照已变化");
-        Job job = new Job(system);
+        Job job = new Job(system, old.copies);
         job.items.addAll(old.items);
         job.pack = old.pack;
         job.packTime = old.packTime;

@@ -223,6 +223,7 @@ final class DocumentRow extends LinearLayout {
         order = null;
         marker.setVisibility(GONE);
         title.setText(item.manifest ? item.count() + " 份纸单"
+                + (item.copies > 1 ? " × " + item.copies : "")
                 + (item.pages > 0 ? "  ·  " + item.pages + " 页" : "") : "打印包");
         time.setText(item.timeLabel());
         time.setTextColor(ui.onSurfaceVariant);

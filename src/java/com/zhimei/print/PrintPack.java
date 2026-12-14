@@ -30,6 +30,8 @@ final class PrintPack {
     final long mtime;
     final long size;
     final int pages;
+    /** 知微合并时每份纸单排了几份。旧索引没有这项时按 1 算。 */
+    final int copies;
     final List<Item> items;
     /** 索引里有清单；没有清单时只能打开打印，不能自动回写成员状态。 */
     final boolean manifest;
@@ -40,7 +42,8 @@ final class PrintPack {
     final boolean printed;
     private String displayTime;
 
-    private PrintPack(File file, long created, int pages, List<Item> items, boolean manifest) {
+    private PrintPack(File file, long created, int pages, int copies, List<Item> items,
+                      boolean manifest) {
         this.file = file;
         this.name = file.getName();
         this.path = DIR_NAME + "/" + name;
@@ -48,6 +51,7 @@ final class PrintPack {
         this.mtime = file.lastModified();
         this.size = file.length();
         this.pages = pages;
+        this.copies = copies < 1 || copies > PdfMerger.MAX_COPIES ? 1 : copies;
         this.items = Collections.unmodifiableList(items);
         this.manifest = manifest;
         boolean dirty = false;
@@ -75,10 +79,11 @@ final class PrintPack {
     static PrintPack from(File file, JSONObject meta, JSONObject files,
                           Map<String, Paper> papers) {
         if (meta == null) {
-            return new PrintPack(file, 0, 0, new ArrayList<>(), false);
+            return new PrintPack(file, 0, 0, 1, new ArrayList<>(), false);
         }
         long created = meta.optLong("created", 0);
         int pages = meta.optInt("pages", 0);
+        int copies = meta.optInt("copies", 1);
         List<Item> items = new ArrayList<>();
         JSONArray array = meta.optJSONArray("items");
         java.util.Set<String> seen = new java.util.HashSet<>();
@@ -100,9 +105,9 @@ final class PrintPack {
         }
         if (array == null || items.size() != array.length() || pages <= 0
                 || !meta.optString("path").equals(DIR_NAME + "/" + file.getName())) {
-            return new PrintPack(file, created, 0, new ArrayList<>(), false);
+            return new PrintPack(file, created, 0, 1, new ArrayList<>(), false);
         }
-        return new PrintPack(file, created, pages, items, !items.isEmpty());
+        return new PrintPack(file, created, pages, copies, items, !items.isEmpty());
     }
 
     boolean validName() {
@@ -169,6 +174,9 @@ final class PrintPack {
 
     String describe() {
         StringBuilder text = new StringBuilder(title());
+        if (copies > 1) {
+            text.append(" · 打印份数 ").append(copies);
+        }
         if (pages > 0) {
             text.append(" · ").append(pages).append(" 页");
         }
@@ -181,6 +189,9 @@ final class PrintPack {
 
     String spoken() {
         StringBuilder text = new StringBuilder(title());
+        if (copies > 1) {
+            text.append("，打印份数 ").append(copies);
+        }
         if (pages > 0) {
             text.append("，共 ").append(pages).append(" 页");
         }

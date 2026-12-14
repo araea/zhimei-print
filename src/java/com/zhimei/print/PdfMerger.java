@@ -26,10 +26,15 @@ import java.util.zip.Inflater;
  *
  * <p>支持 PDF 1.0–1.7 的经典 xref 表、xref 流、对象流与增量更新；遇到加密、
  * 未知过滤器或损坏的对象时直接失败，由调用方退回逐份打印，绝不静默丢页。</p>
+ *
+ * <p>可以按「打印份数」重复：每份纸单选出的页连续搬 `copies` 遍，输出就是
+ * 左后、左后、右后、右后。重复的页共用同一份字体与图片对象，文件不会成倍变大。</p>
  */
 final class PdfMerger {
     /** 合并上限：纸单场景远小于这个数，封顶只防坏文件把内存吃光。 */
     private static final int MAX_PAGES = 800;
+    /** 打印份数上限。再多就不是「人手一份」，而是批量印刷了。 */
+    static final int MAX_COPIES = 5;
     private static final long MAX_INPUT_BYTES = 64L * 1024 * 1024;
     private static final long MAX_OUTPUT_BYTES = 192L * 1024 * 1024;
     private static final int MAX_OBJECTS_PER_DOC = 200_000;
@@ -65,10 +70,13 @@ final class PdfMerger {
         }
     }
 
-    static Result merge(List<File> inputs, File output, Progress progress)
+    static Result merge(List<File> inputs, File output, int copies, Progress progress)
             throws MergeException {
         if (inputs == null || inputs.isEmpty()) {
             throw new MergeException("没有要合并的纸单");
+        }
+        if (copies < 1 || copies > MAX_COPIES) {
+            throw new MergeException("打印份数须在 1 到 " + MAX_COPIES + " 之间");
         }
         Target target = new Target();
         int totalPages = 0;
@@ -104,12 +112,14 @@ final class PdfMerger {
             if (pages.isEmpty()) {
                 throw new MergeException("PDF 没有页面：" + input.getName());
             }
-            totalPages += pages.size();
+            totalPages += pages.size() * copies;
             if (totalPages > MAX_PAGES) {
-                throw new MergeException("合并后超过 " + MAX_PAGES + " 页，请分批打印");
+                throw new MergeException(copies > 1
+                        ? "合并后超过 " + MAX_PAGES + " 页（含每份 " + copies + " 份），请减少份数或分批打印"
+                        : "合并后超过 " + MAX_PAGES + " 页，请分批打印");
             }
             try {
-                target.add(doc, pages);
+                target.add(doc, pages, copies);
             } catch (MergeException error) {
                 throw new MergeException("复制页面失败 · " + input.getName() + "：" + error.getMessage(), error);
             }
@@ -215,9 +225,11 @@ final class PdfMerger {
             objects.put(id, object == null ? PNull.I : object);
         }
 
-        void add(Doc doc, List<Page> pages) throws MergeException {
+        void add(Doc doc, List<Page> pages, int copies) throws MergeException {
             doc.memo.clear();
-            for (Page page : pages) {
+            // 每份纸单连续重复 copies 次：左后、左后、右后、右后。
+            // memo 不按份清空，重复的那几份共用字体与图片，文件不会成倍变大。
+            for (Page page : repeated(pages, copies)) {
                 int pageId = alloc();
                 doc.memo.put(page.objNum, pageId);
                 objects.put(pageId, PNull.I);
@@ -251,6 +263,18 @@ final class PdfMerger {
 
         private Obj copyOr(Doc doc, Obj source, Obj fallback) throws MergeException {
             return source == null ? fallback : doc.copy(source, this);
+        }
+
+        /** 同一份纸单的页连续排 copies 遍；份数为 1 时原样返回，不多分配。 */
+        private static List<Page> repeated(List<Page> pages, int copies) {
+            if (copies <= 1) {
+                return pages;
+            }
+            List<Page> out = new ArrayList<>(pages.size() * copies);
+            for (int copy = 0; copy < copies; copy++) {
+                out.addAll(pages);
+            }
+            return out;
         }
 
         private static Obj defaultBox() {
