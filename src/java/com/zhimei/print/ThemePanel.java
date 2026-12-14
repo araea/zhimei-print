@@ -99,7 +99,7 @@ final class ThemePanel {
         TextView preview = ui.label("纸单预览");
         preview.setPadding(ui.dp(5), ui.dp(4), 0, ui.dp(9));
         body.addView(preview);
-        DocumentRow sample = new DocumentRow(ui, null, null, null);
+        DocumentRow sample = new DocumentRow(ui, null, null, null, null);
         sample.preview();
         body.addView(sample);
         heading(body, "外观");

@@ -6,13 +6,14 @@
 [下载最新版](https://github.com/araea/zhimei-print/releases/latest)
 
 <p>
-  <img src="docs/images/home.png" width="24%" alt="浅色石墨主题的待打印列表">
-  <img src="docs/images/complete.png" width="24%" alt="纸单全部打印后的完成页：汇总指标、最近打印与下一步动作">
-  <img src="docs/images/theme.png" width="24%" alt="主题与阅读的纸单预览、外观、配色、密度及对比度">
-  <img src="docs/images/dark.png" width="24%" alt="深色墨蓝主题的列表">
+  <img src="docs/images/home.png" width="19%" alt="浅色石墨主题的待打印列表与打印包提示">
+  <img src="docs/images/complete.png" width="19%" alt="纸单全部打印后的完成页：汇总指标、最近打印与清理入口">
+  <img src="docs/images/cleanup.png" width="19%" alt="清理已打印文件：推荐天数、多选清理与全部清理">
+  <img src="docs/images/theme.png" width="19%" alt="主题与阅读的纸单预览、外观、配色、密度及对比度">
+  <img src="docs/images/dark.png" width="19%" alt="深色墨蓝主题的列表">
 </p>
 
-*界面截图来自 3.0 系列，使用测试纸单数据。*
+*界面截图来自 3.1 系列，使用测试纸单数据。*
 
 ## 从纸单到出纸
 
@@ -56,12 +57,15 @@
 | [使用细节](docs/usage.md) | 打印包、合并任务、核对失败、手动标记、状态失效 |
 | [与知微的约定](docs/integration.md) | 共享状态文件、只读索引、清理规则 |
 | [构建与设计](docs/build.md) | 构建、签名、设计约束、性能记录 |
+| [3.1 设计与体验记录](docs/redesign-3.1.md) | 完成页重排、列表密度、手动清理与真机检查 |
 | [3.0 设计与体验记录](docs/redesign-3.0.md) | 全部打印完成页、M3 Expressive 细节、真机检查与扫描缓存 |
 | [1.6 设计与性能记录](docs/redesign.md) | 改版依据、真机前后对照与可访问性检查 |
 | [更新记录](CHANGELOG.md) | 各版本变化 |
 
 ## 边界
 
+- 已打印纸单与打印包可在「已打印」「打印包」页多选清理，或在设置里按推荐天数清理、全部清理；只删已核实出纸且未被任务占用的本地文件，删除后同步清掉共享状态条目，未打印文件不受影响。
+- 知微自动清理的保留天数来自索引字段 `pdf_keep_days`（知微 1.139.1 起写入，0 表示关闭；旧索引按默认 14 天提示）。App 自己不改索引。
 - 多台打印机或多部手机都可能出纸。任务和确认记录保存在发起手机上，设备名由人填写，不跨手机同步。
 - 现场合并限制为 800 页、输入合计 64 MiB。遇到加密、未知结构或损坏对象会提示失败，可选择逐份打印。
 - 未核对任务在私有目录保留 48 小时。过期或放弃不会添加打印记录，也不能撤销已经发往打印机的任务。

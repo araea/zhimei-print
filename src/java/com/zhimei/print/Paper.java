@@ -411,6 +411,11 @@ final class Paper {
         return printTime;
     }
 
+    /** 手动清理按打印时间判断新旧；未打印时才退回文件时间。 */
+    long cleanupTime() {
+        return printedAt > 0 ? printedAt : mtime;
+    }
+
     String sizeLabel() {
         if (size < 1024) {
             return size + " B";

@@ -1,5 +1,6 @@
 package com.zhimei.print;
 
+import android.content.res.ColorStateList;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.ImageView;
@@ -21,13 +22,12 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 /**
  * 全部纸单已打印时的完成页。
  *
- * <p>1.6–2.1 的空状态把三份最近记录顶在列表上方，下面留出大半屏空白。这里改成一张
- * 有明确收束感的完成面板：成功主卡给出总数与最近时间，三格指标给出累计、今日与最近打印，
- * 最近记录可以继续点开详情，底部固定「重新扫描 / 查看已打印」两个下一步动作，把剩余高度
- * 变成有意的呼吸空间，而不是没有内容的空场。</p>
+ * <p>与列表页共用同一套表面色、圆角与紧凑行，只把成功感收在一枚小面积成功色图标和
+ * 一条成功色眉题里。主卡把「状态 + 三格指标」合成一张卡，下方接最近记录与清理入口，
+ * 顶部对齐内容区而不是悬浮居中；有内容可看、有动作可做，剩余空间才自然成为呼吸感。</p>
  */
 final class CompleteHome extends LinearLayout {
-    private static final int RECENT_LIMIT = 3;
+    private static final int RECENT_LIMIT = 4;
     private static final TimeZone BEIJING = TimeZone.getTimeZone("Asia/Shanghai");
     private static final SimpleDateFormat HOUR = format("HH:mm");
     private static final SimpleDateFormat DAY = format("MM-dd");
@@ -39,12 +39,15 @@ final class CompleteHome extends LinearLayout {
     private final LinearLayout[] metricTiles = new LinearLayout[3];
     private final TextView allLink;
     private final DocumentRow[] recentRows = new DocumentRow[RECENT_LIMIT];
-    private final TextView note;
+    private final TextView cleanupTitle;
+    private final TextView cleanupBody;
+    private final TextView cleanupAction;
     private final TextView rescanButton;
     private final TextView allButton;
     private final ScrollView scroll;
 
-    CompleteHome(M3 ui, Runnable rescan, Runnable viewAll, Consumer<Paper> details) {
+    CompleteHome(M3 ui, Runnable rescan, Runnable viewAll, Consumer<Paper> details,
+                 Runnable cleanup) {
         super(ui.context);
         this.ui = ui;
         setOrientation(VERTICAL);
@@ -56,140 +59,183 @@ final class CompleteHome extends LinearLayout {
         scroll.setClipToPadding(false);
         scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         LinearLayout body = ui.column();
-        body.setGravity(Gravity.CENTER_VERTICAL);
-        body.setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(12));
+        body.setGravity(Gravity.TOP);
+        body.setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(12));
         scroll.addView(body, new ScrollView.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         addView(scroll, new LayoutParams(MATCH_PARENT, 0, 1f));
 
-        // 成功主卡：大圆角、成功容器色、错落的 Expressive 形状。
-        LinearLayout hero = new LinearLayout(ui.context);
+        // 完成主卡：与列表卡片同底色，薄描边 + 成功色图标；状态与指标合并为一张卡。
         boolean stacked = ui.largeType();
+        LinearLayout summary = ui.column();
+        summary.setBackground(ui.strokeCorners(ui.surfaceLow, 26, 26, 12, 26,
+                ui.outlineVariant, 1f));
+        summary.setElevation(ui.dp(1));
+
+        LinearLayout hero = new LinearLayout(ui.context);
         hero.setOrientation(stacked ? VERTICAL : HORIZONTAL);
         hero.setGravity(stacked ? Gravity.START : Gravity.CENTER_VERTICAL);
-        hero.setPadding(ui.dp(18), ui.dp(17), ui.dp(18), ui.dp(17));
-        hero.setBackground(ui.corners(ui.successContainer, 32, 32, 12, 32));
+        hero.setPadding(ui.dp(15), ui.dp(13), ui.dp(15), ui.dp(12));
         ImageView mark = new ImageView(ui.context);
         mark.setImageResource(R.drawable.ic_check);
-        mark.setImageTintList(android.content.res.ColorStateList.valueOf(ui.onSuccess));
+        mark.setImageTintList(ColorStateList.valueOf(ui.onSuccessContainer));
         mark.setScaleType(ImageView.ScaleType.CENTER);
-        mark.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
-        mark.setBackground(ui.corners(ui.success, 20, 20, 8, 20));
+        mark.setPadding(ui.dp(11), ui.dp(11), ui.dp(11), ui.dp(11));
+        mark.setBackground(ui.corners(ui.successContainer, 18, 18, 6, 18));
         mark.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+
         LinearLayout heroText = ui.column();
-        heroText.setPadding(stacked ? 0 : ui.dp(15), stacked ? ui.dp(13) : 0, 0, 0);
-        TextView heroTitle = ui.text("纸单已全部打印", stacked ? 21 : 23, ui.onSuccessContainer, true);
+        heroText.setPadding(stacked ? 0 : ui.dp(13), stacked ? ui.dp(10) : 0, 0, 0);
+        TextView eyebrow = ui.text("全部完成", 11.5f, ui.success, true);
+        eyebrow.setLetterSpacing(0.08f);
+        heroText.addView(eyebrow);
+        TextView heroTitle = ui.text("纸单已全部打印", stacked ? 20 : 20.5f,
+                ui.onSurface, true);
+        heroTitle.setPadding(0, ui.dp(2), 0, 0);
         if (android.os.Build.VERSION.SDK_INT >= 28) heroTitle.setAccessibilityHeading(true);
         heroText.addView(heroTitle);
-        heroBody = ui.text("", 13.5f, ui.onSuccessContainer, false);
-        heroBody.setPadding(0, ui.dp(4), 0, 0);
+        heroBody = ui.text("", 12.5f, ui.onSurfaceVariant, false);
+        heroBody.setPadding(0, ui.dp(3), 0, 0);
         heroText.addView(heroBody);
         if (stacked) {
-            hero.addView(mark, new LayoutParams(ui.dp(52), ui.dp(52)));
+            hero.addView(mark, new LayoutParams(ui.dp(44), ui.dp(44)));
             hero.addView(heroText, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         } else {
-            hero.addView(mark, new LayoutParams(ui.dp(56), ui.dp(56)));
+            hero.addView(mark, new LayoutParams(ui.dp(46), ui.dp(46)));
             hero.addView(heroText, new LayoutParams(0, WRAP_CONTENT, 1f));
         }
-        body.addView(hero, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        summary.addView(hero, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
-        // 三格指标：标准字号并排，大字号改为三行避免挤压。
+        View divider = new View(ui.context);
+        divider.setBackgroundColor(M3.withAlpha(ui.outlineVariant, 0.85f));
+        LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(MATCH_PARENT, 1);
+        dividerParams.setMargins(ui.dp(15), 0, ui.dp(15), 0);
+        summary.addView(divider, dividerParams);
+
+        // 三格指标合并到主卡底部，用细竖线分隔，不再摆三张独立白卡。
         LinearLayout metrics = stacked ? ui.column() : ui.row();
         String[] labels = {"累计已打印", "今日已打印", "最近打印"};
         for (int i = 0; i < 3; i++) {
+            if (stacked && i > 0) {
+                View line = new View(ui.context);
+                line.setBackgroundColor(M3.withAlpha(ui.outlineVariant, 0.7f));
+                metrics.addView(line, new LinearLayout.LayoutParams(MATCH_PARENT, 1));
+            }
             LinearLayout tile = stacked ? ui.row() : ui.column();
             tile.setGravity(stacked ? Gravity.CENTER_VERTICAL : Gravity.START);
-            tile.setPadding(ui.dp(13), ui.dp(10), ui.dp(13), ui.dp(10));
-            tile.setBackground(ui.rounded(ui.surfaceLow, 20));
+            tile.setPadding(stacked ? ui.dp(15) : ui.dp(15), ui.dp(8), ui.dp(12), ui.dp(9));
             tile.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
-            TextView value = ui.text("—", stacked ? 19 : 22, ui.onSurface, true);
+            TextView value = ui.text("—", stacked ? 18 : 20, ui.onSurface, true);
             value.setFontFeatureSettings("tnum");
-            TextView label = ui.text(labels[i], stacked ? 13 : 11.5f, ui.onSurfaceVariant, true);
+            TextView label = ui.text(labels[i], stacked ? 12.5f : 11.5f,
+                    ui.onSurfaceVariant, true);
             if (stacked) {
                 label.setPadding(ui.dp(10), 0, 0, 0);
                 tile.addView(value, new LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
                 tile.addView(label, new LayoutParams(0, WRAP_CONTENT, 1f));
             } else {
-                label.setPadding(ui.dp(1), ui.dp(3), 0, 0);
+                label.setPadding(ui.dp(1), ui.dp(2), 0, 0);
                 tile.addView(value, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
                 tile.addView(label, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
             }
             metricValues[i] = value;
             metricLabels[i] = label;
             metricTiles[i] = tile;
-            LinearLayout.LayoutParams params = stacked
-                    ? new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
-                    : new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f);
             if (stacked) {
-                if (i > 0) params.topMargin = ui.dp(6);
-            } else if (i > 0) {
-                params.setMarginStart(ui.dp(7));
+                metrics.addView(tile, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+            } else {
+                if (i > 0) {
+                    View separator = new View(ui.context);
+                    separator.setBackgroundColor(M3.withAlpha(ui.outlineVariant, 0.7f));
+                    LinearLayout.LayoutParams sep = new LinearLayout.LayoutParams(1, MATCH_PARENT);
+                    sep.topMargin = ui.dp(10);
+                    sep.bottomMargin = ui.dp(10);
+                    metrics.addView(separator, sep);
+                }
+                metrics.addView(tile, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
             }
-            metrics.addView(tile, params);
         }
-        LinearLayout.LayoutParams metricsParams = new LinearLayout.LayoutParams(
-                MATCH_PARENT, WRAP_CONTENT);
-        metricsParams.topMargin = ui.dp(10);
-        body.addView(metrics, metricsParams);
+        summary.addView(metrics, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        body.addView(summary, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
-        // 最近打印：标题与「查看全部」共享一行，下面复用列表的纸单行。
+        // 最近打印：紧凑标题与「查看全部」共享一行。
         LinearLayout recentHeader = ui.row();
-        recentHeader.setPadding(ui.dp(4), ui.dp(4), 0, 0);
-        LinearLayout.LayoutParams headerParams = new LinearLayout.LayoutParams(
-                MATCH_PARENT, WRAP_CONTENT);
-        headerParams.topMargin = ui.dp(8);
-        TextView recentTitle = ui.text("最近打印", 15, ui.onSurface, true);
+        recentHeader.setPadding(ui.dp(4), ui.dp(2), 0, 0);
+        TextView recentTitle = ui.text("最近打印", 14.5f, ui.onSurface, true);
         if (android.os.Build.VERSION.SDK_INT >= 28) recentTitle.setAccessibilityHeading(true);
         recentHeader.addView(recentTitle, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
         allLink = ui.textButton("");
         allLink.setPadding(ui.dp(6), 0, ui.dp(4), 0);
+        allLink.setMinHeight(ui.dp(44));
+        allLink.setMinimumHeight(ui.dp(44));
         ui.endIcon(allLink, R.drawable.ic_next, ui.primary);
         allLink.setOnClickListener(v -> viewAll.run());
         recentHeader.addView(allLink, new LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
+        LinearLayout.LayoutParams headerParams = new LinearLayout.LayoutParams(
+                MATCH_PARENT, WRAP_CONTENT);
+        headerParams.topMargin = ui.dp(7);
         body.addView(recentHeader, headerParams);
 
         LinearLayout recentList = ui.column();
-        recentList.setPadding(0, ui.dp(4), 0, 0);
+        recentList.setPadding(0, ui.dp(2), 0, 0);
         for (int i = 0; i < RECENT_LIMIT; i++) {
-            DocumentRow row = new DocumentRow(ui, p -> {}, details, p -> {});
+            DocumentRow row = new DocumentRow(ui, p -> {}, details, p -> {}, p -> {});
             row.setVisibility(GONE);
             recentRows[i] = row;
             recentList.addView(row, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         }
         body.addView(recentList, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
-        // 底部说明卡：扫描时间与下一步，承接剩余高度。
-        LinearLayout tip = ui.row();
-        tip.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
-        tip.setBackground(ui.rounded(ui.surfaceContainer, 16));
-        ImageView info = new ImageView(ui.context);
-        info.setImageResource(R.drawable.ic_info);
-        info.setImageTintList(android.content.res.ColorStateList.valueOf(ui.onSurfaceVariant));
-        info.setScaleType(ImageView.ScaleType.CENTER);
-        info.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3));
-        info.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        tip.addView(info, new LayoutParams(ui.dp(26), ui.dp(26)));
-        note = ui.text("", 12.5f, ui.onSurfaceVariant, false);
-        note.setPadding(ui.dp(8), 0, 0, 0);
-        note.setLineSpacing(ui.dp(3), 1f);
-        tip.addView(note, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
-        LinearLayout.LayoutParams tipParams = new LinearLayout.LayoutParams(
+        // 清理卡：把静态说明换成可用的清理入口与占用提示。
+        LinearLayout cleanCard = ui.row();
+        cleanCard.setPadding(ui.dp(12), ui.dp(9), ui.dp(8), ui.dp(9));
+        cleanCard.setBackground(ui.rounded(ui.surfaceContainer, 18));
+        LinearLayout.LayoutParams cleanParams = new LinearLayout.LayoutParams(
                 MATCH_PARENT, WRAP_CONTENT);
-        tipParams.topMargin = ui.dp(10);
-        body.addView(tip, tipParams);
+        cleanParams.topMargin = ui.dp(9);
+        ImageView cleanIcon = new ImageView(ui.context);
+        cleanIcon.setImageResource(R.drawable.ic_clean);
+        cleanIcon.setImageTintList(ColorStateList.valueOf(ui.onSurfaceVariant));
+        cleanIcon.setScaleType(ImageView.ScaleType.CENTER);
+        cleanIcon.setBackground(ui.rounded(ui.surfaceLow, 12));
+        cleanIcon.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
+        cleanIcon.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        cleanCard.addView(cleanIcon, new LayoutParams(ui.dp(36), ui.dp(36)));
+        LinearLayout cleanText = ui.column();
+        cleanText.setPadding(ui.dp(10), 0, ui.dp(4), 0);
+        cleanupTitle = ui.text("", 13.5f, ui.onSurface, true);
+        cleanText.addView(cleanupTitle);
+        cleanupBody = ui.text("", 12, ui.onSurfaceVariant, false);
+        cleanupBody.setPadding(0, ui.dp(2), 0, 0);
+        cleanText.addView(cleanupBody);
+        cleanCard.addView(cleanText, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
+        cleanupAction = ui.textButton("清理");
+        cleanupAction.setTextSize(13.5f);
+        cleanupAction.setPadding(ui.dp(10), 0, ui.dp(10), 0);
+        cleanupAction.setMinWidth(ui.dp(56));
+        cleanupAction.setMinHeight(ui.dp(44));
+        cleanupAction.setMinimumHeight(ui.dp(44));
+        cleanupAction.setBackground(ui.ripple(ui.surfaceLow, 20, ui.primary));
+        cleanupAction.setOnClickListener(v -> cleanup.run());
+        cleanCard.addView(cleanupAction, new LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
+        cleanCard.setFocusable(true);
+        ui.focus(cleanCard, ui.primary, 16);
+        ui.pressScale(cleanCard, 0.985f);
+        cleanCard.setOnClickListener(v -> cleanup.run());
+        body.addView(cleanCard, cleanParams);
 
         // 固定底部操作区：无论内容多少，下一步动作都在拇指可达处。
         LinearLayout dock = ui.column();
         dock.setBackground(ui.corners(ui.surfaceLow, 26, 26, 0, 0));
         dock.setElevation(ui.dp(3));
         dock.setClipToOutline(true);
-        dock.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
+        dock.setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9));
         LinearLayout actions = stacked ? ui.column() : ui.row();
         rescanButton = ui.button("重新扫描", false);
-        rescanButton.setMinHeight(ui.dp(52));
+        rescanButton.setMinHeight(ui.dp(50));
         ui.startIcon(rescanButton, R.drawable.ic_refresh, ui.onPrimaryContainer);
         rescanButton.setOnClickListener(v -> rescan.run());
         allButton = ui.button("查看已打印", true);
-        allButton.setMinHeight(ui.dp(52));
+        allButton.setMinHeight(ui.dp(50));
         ui.endIcon(allButton, R.drawable.ic_next, ui.onPrimary);
         allButton.setOnClickListener(v -> viewAll.run());
         if (stacked) {
@@ -224,7 +270,7 @@ final class CompleteHome extends LinearLayout {
         return calendar.getTimeInMillis();
     }
 
-    void bind(List<Paper> printed) {
+    void bind(List<Paper> printed, String cleanTitle, String cleanBody) {
         int total = printed == null ? 0 : printed.size();
         long todayStart = startOfToday();
         int today = 0;
@@ -241,8 +287,7 @@ final class CompleteHome extends LinearLayout {
                 : "—";
         heroBody.setText(total == 0
                 ? "等待下一次出单。"
-                : "共 " + total + " 份已全部核实出纸。最近一次核对为 " + latestLabel
-                + "，可在「已打印」中查找或补打。");
+                : "共 " + total + " 份已核实出纸 · 最近核对 " + latestLabel);
         metricValues[0].setText(String.valueOf(total));
         metricLabels[0].setText("累计已打印");
         metricTiles[0].setContentDescription("累计已打印 " + total + " 份");
@@ -267,7 +312,9 @@ final class CompleteHome extends LinearLayout {
         }
         allLink.setText(ui.largeType() ? "全部 " + total : "查看全部 " + total + " 份");
         allLink.setContentDescription("查看已打印的 " + total + " 份纸单");
-        note.setText("重新打印另建任务核对；新纸单到达后重新扫描即可看到。");
+        cleanupTitle.setText(cleanTitle == null ? "" : cleanTitle);
+        cleanupBody.setText(cleanBody == null ? "" : cleanBody);
+        cleanupAction.setContentDescription("打开清理已打印文件");
     }
 
     void setScanning(boolean scanning, boolean progressVisible) {

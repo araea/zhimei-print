@@ -127,7 +127,7 @@ final class PaperStore {
             }
             PROTOTYPES.clear();
             if (nextCache.size() <= 4096) PROTOTYPES.putAll(nextCache);
-            List<PrintPack> packs = scanPacks(root, index, files, byName);
+            List<PrintPack> packs = scanPacks(root, index, files, byName, state);
             List<Paper> unprinted = new ArrayList<>();
             List<Paper> printed = new ArrayList<>();
             for (Paper paper : all) {
@@ -205,7 +205,7 @@ final class PaperStore {
 
     /** 扫描打印包目录。包文件本身与索引清单缺失时仍展示，只是不能自动回写成员。 */
     private static List<PrintPack> scanPacks(File root, PaperIndex index, JSONObject files,
-                                             Map<String, Paper> byName) {
+                                             Map<String, Paper> byName, JSONObject state) {
         List<PrintPack> packs = new ArrayList<>();
         File dir = new File(root, PrintPack.DIR_NAME);
         File[] entries = dir.listFiles();
@@ -216,7 +216,8 @@ final class PaperStore {
             if (!PrintPack.validName(file.getName()) || !file.isFile()) {
                 continue;
             }
-            PrintPack pack = PrintPack.from(file, index.pack(file.getName()), files, byName);
+            PrintPack pack = PrintPack.from(file, index.pack(file.getName()), files, byName,
+                    state);
             packs.add(pack);
         }
         return packs;
@@ -331,6 +332,130 @@ final class PaperStore {
             entry.put("printer", printer);
             entry.put("route", job.system ? "system" : "huawei");
             entry.put("last_seen", now);
+        }
+    }
+
+    static final class CleanupResult {
+        int papers;
+        int packs;
+        int skipped;
+        long bytes;
+        final List<String> warnings = new ArrayList<>();
+
+        int total() {
+            return papers + packs;
+        }
+    }
+
+    /**
+     * 删除用户明确选中的已打印纸单与打印包，并同步清掉共享状态里的对应条目。
+     *
+     * <p>只处理：版本与扫描时一致、共享状态里仍是已打印、没有被任务占用、也不在
+     * 待核对任务保护名单里的文件。任何一项条件不满足就跳过并计数，绝不删未打印
+     * 或正在使用的文件。索引由知微维护，App 不改索引，下一次知微 prune 会清掉
+     * 不存在文件的条目。</p>
+     */
+    static CleanupResult deletePrinted(List<Paper> papers, List<PrintPack> packs,
+                                       Set<String> protectedPapers, Set<String> protectedPacks)
+            throws Exception {
+        CleanupResult result = new CleanupResult();
+        synchronized (LOCK) {
+            File root = root();
+            JSONObject state = load(root);
+            JSONObject files = ensureFiles(state);
+            JSONObject storedPacks = ensurePacks(state);
+            long now = System.currentTimeMillis();
+            boolean dirty = false;
+            // 先核对并删除打印包：它要读成员在状态文件里的 printed_at；
+            // 如果先删纸单条目，同一次“全部清理”里的包会被误判为成员未打印。
+            if (packs != null) {
+                for (PrintPack pack : packs) {
+                    if (protectedPacks.contains(pack.name)) {
+                        result.skipped++;
+                        continue;
+                    }
+                    JSONObject mark = storedPacks.optJSONObject(pack.name);
+                    if (mark != null && mark.optLong("pinned_until", 0) > now) {
+                        result.skipped++;
+                        continue;
+                    }
+                    if (!pack.manifest || pack.items.isEmpty()
+                            || !PrintJobs.matches(pack.file, pack.mtime, pack.size)) {
+                        result.skipped++;
+                        continue;
+                    }
+                    boolean safe = true;
+                    for (PrintPack.Item item : pack.items) {
+                        JSONObject entry = files.optJSONObject(item.name);
+                        if (protectedPapers.contains(item.name)
+                                || !current(entry, item.mtime, item.size)
+                                || entry.optBoolean("manual_unprinted", false)
+                                || entry.optLong("printed_at", 0) <= 0
+                                || entry.optLong("pinned_until", 0) > now) {
+                            safe = false;
+                            break;
+                        }
+                    }
+                    if (!safe) {
+                        result.skipped++;
+                        continue;
+                    }
+                    if (!deleteQuietly(pack.file)) {
+                        result.warnings.add("删不掉：" + pack.name);
+                        result.skipped++;
+                        continue;
+                    }
+                    result.packs++;
+                    result.bytes += pack.size;
+                    storedPacks.remove(pack.name);
+                    dirty = true;
+                }
+            }
+            if (papers != null) {
+                for (Paper paper : papers) {
+                    JSONObject entry = files.optJSONObject(paper.name);
+                    if (protectedPapers.contains(paper.name)
+                            || !current(entry, paper.mtime, paper.size)
+                            || entry.optBoolean("manual_unprinted", false)
+                            || entry.optLong("printed_at", 0) <= 0
+                            || entry.optLong("pinned_until", 0) > now
+                            || !PrintJobs.matches(paper.file, paper.mtime, paper.size)) {
+                        result.skipped++;
+                        continue;
+                    }
+                    if (!deleteQuietly(paper.file)) {
+                        result.warnings.add("删不掉：" + paper.name);
+                        result.skipped++;
+                        continue;
+                    }
+                    result.papers++;
+                    result.bytes += paper.size;
+                    files.remove(paper.name);
+                    dirty = true;
+                    removeEmptyMonth(root, paper.file.getParentFile());
+                }
+            }
+            if (dirty) save(root, state);
+        }
+        return result;
+    }
+
+    private static boolean deleteQuietly(File file) {
+        try {
+            return !file.exists() || java.nio.file.Files.deleteIfExists(file.toPath())
+                    || !file.exists();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static void removeEmptyMonth(File root, File parent) {
+        if (parent == null || parent.equals(root) || !parent.isDirectory()) return;
+        if (PrintPack.DIR_NAME.equals(parent.getName())) return;
+        String[] children = parent.list();
+        if (children != null && children.length == 0) {
+            //noinspection ResultOfMethodCallIgnored
+            parent.delete();
         }
     }
 
@@ -508,6 +633,8 @@ final class PaperStore {
         final long indexUpdatedAt;
         final int indexCount;
         final int indexPackCount;
+        final int keepDays;
+        final boolean keepDaysKnown;
 
         Snapshot(List<Paper> unprinted, List<Paper> printed, List<PrintPack> packs, PaperIndex index) {
             this.unprinted = unprinted;
@@ -517,6 +644,8 @@ final class PaperStore {
             this.indexUpdatedAt = index.updatedAt;
             this.indexCount = index.size();
             this.indexPackCount = index.packCount();
+            this.keepDays = index.keepDays >= 0 ? index.keepDays : 0;
+            this.keepDaysKnown = index.keepDays >= 0;
         }
     }
 }

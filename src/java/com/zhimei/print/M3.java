@@ -256,6 +256,22 @@ final class M3 {
         return view;
     }
 
+    /** M3 错误色按钮：只用于永久删除等不可撤销操作。 */
+    TextView dangerButton(String label) {
+        TextView view = text(label, 15, onError, true);
+        view.setGravity(Gravity.CENTER);
+        view.setMinHeight(dp(52));
+        view.setMinimumHeight(dp(52));
+        view.setPadding(dp(16), dp(10), dp(16), dp(10));
+        view.setClickable(true);
+        view.setFocusable(true);
+        view.setAccessibilityDelegate(BUTTON);
+        focus(view, onError, 26);
+        view.setBackground(ripple(error, 26, onError));
+        pressScale(view, 0.98f);
+        return view;
+    }
+
     TextView textButton(String label) {
         TextView view = text(label, 14, primary, true);
         view.setGravity(Gravity.CENTER);

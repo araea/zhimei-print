@@ -40,10 +40,14 @@ final class PrintPack {
     final int staleCount;
     final int printedCount;
     final boolean printed;
+    /** 包内每份成员的状态文件都仍是这个版本且已打印（含源文件后来更新的旧版快照）。 */
+    final boolean allMembersPrinted;
+    final long lastPrintedAt;
+    final long pinnedUntil;
     private String displayTime;
 
     private PrintPack(File file, long created, int pages, int copies, List<Item> items,
-                      boolean manifest) {
+                      boolean manifest, long pinnedUntil) {
         this.file = file;
         this.name = file.getName();
         this.path = DIR_NAME + "/" + name;
@@ -54,9 +58,12 @@ final class PrintPack {
         this.copies = copies < 1 || copies > PdfMerger.MAX_COPIES ? 1 : copies;
         this.items = Collections.unmodifiableList(items);
         this.manifest = manifest;
+        this.pinnedUntil = pinnedUntil;
         boolean dirty = false;
         int done = 0;
         int outdated = 0;
+        boolean allStatePrinted = true;
+        long latestPrinted = 0;
         for (Item item : items) {
             if (item.printed) {
                 done++;
@@ -65,11 +72,15 @@ final class PrintPack {
                 outdated++;
                 dirty = true;
             }
+            if (!item.statePrinted) allStatePrinted = false;
+            if (item.printedAt > latestPrinted) latestPrinted = item.printedAt;
         }
         this.printedCount = done;
         this.staleCount = outdated;
         this.stale = dirty;
         this.printed = manifest && !items.isEmpty() && done == items.size();
+        this.allMembersPrinted = manifest && !items.isEmpty() && allStatePrinted;
+        this.lastPrintedAt = latestPrinted;
     }
 
     /**
@@ -77,9 +88,15 @@ final class PrintPack {
      * 只是无法把成员自动标为已打印。
      */
     static PrintPack from(File file, JSONObject meta, JSONObject files,
-                          Map<String, Paper> papers) {
+                          Map<String, Paper> papers, JSONObject state) {
+        long pinned = 0;
+        if (state != null) {
+            JSONObject packs = state.optJSONObject("packs");
+            JSONObject mark = packs == null ? null : packs.optJSONObject(file.getName());
+            if (mark != null) pinned = mark.optLong("pinned_until", 0);
+        }
         if (meta == null) {
-            return new PrintPack(file, 0, 0, 1, new ArrayList<>(), false);
+            return new PrintPack(file, 0, 0, 1, new ArrayList<>(), false, pinned);
         }
         long created = meta.optLong("created", 0);
         int pages = meta.optInt("pages", 0);
@@ -105,9 +122,9 @@ final class PrintPack {
         }
         if (array == null || items.size() != array.length() || pages <= 0
                 || !meta.optString("path").equals(DIR_NAME + "/" + file.getName())) {
-            return new PrintPack(file, created, 0, 1, new ArrayList<>(), false);
+            return new PrintPack(file, created, 0, 1, new ArrayList<>(), false, pinned);
         }
-        return new PrintPack(file, created, pages, copies, items, !items.isEmpty());
+        return new PrintPack(file, created, pages, copies, items, !items.isEmpty(), pinned);
     }
 
     boolean validName() {
@@ -137,6 +154,11 @@ final class PrintPack {
 
     int staleCount() {
         return staleCount;
+    }
+
+    /** 手动清理按打印完成时间判断新旧；没有打印时间时退回包文件时间。 */
+    long cleanupTime() {
+        return lastPrintedAt > 0 ? lastPrintedAt : mtime;
     }
 
     List<Item> staleUnprinted() {
@@ -248,6 +270,9 @@ final class PrintPack {
         Paper paper;
         boolean printed;
         boolean stale;
+        /** 共享状态里这一版已被核对出纸；旧版快照成员也用这个判断能否清理。 */
+        boolean statePrinted;
+        long printedAt;
 
         Item(JSONObject entry, String name) {
             this.name = name;
@@ -271,9 +296,11 @@ final class PrintPack {
             boolean sameState = mark != null
                     && mark.optLong("mtime", -1) == mtime
                     && mark.optLong("size", -1) == size;
-            boolean statePrinted = sameState
+            statePrinted = sameState
                     && !mark.optBoolean("manual_unprinted", false)
-                    && mark.optLong("printed_at", 0) > 0;
+                    && mark.optLong("printed_at", 0) > 0
+                    && mark.optLong("pinned_until", 0) <= System.currentTimeMillis();
+            printedAt = statePrinted ? mark.optLong("printed_at", 0) : 0;
             if (paper != null) {
                 boolean same = paper.sameVersion(mtime, size) && paper.path.equals(path);
                 stale = !same;

@@ -30,29 +30,34 @@ final class DocumentRow extends LinearLayout {
     private final TextView badge;
     private final TextView summary;
     private final ImageView more;
+    private final Consumer<PrintPack> togglePack;
     private final boolean compact;
     private final boolean stacked;
     private Paper paper;
     private PrintPack pack;
     private boolean selectable;
     private Integer order;
+    private boolean checkMode;
+    private boolean marked;
     private String description;
     private boolean first;
     private boolean last;
     private int shape = -1;
     private int badgeFill;
 
-    DocumentRow(M3 ui, Consumer<Paper> toggle, Consumer<Paper> details, Consumer<PrintPack> open) {
+    DocumentRow(M3 ui, Consumer<Paper> toggle, Consumer<Paper> details, Consumer<PrintPack> open,
+                Consumer<PrintPack> togglePack) {
         super(ui.context);
         this.ui = ui;
+        this.togglePack = togglePack;
         compact = ui.style.density == 0;
         boolean relaxed = ui.style.density == 2;
         stacked = ui.largeType();
-        int vertical = ui.dp(compact ? 8 : relaxed ? 16 : 9);
-        setPadding(0, 0, 0, ui.dp(relaxed ? 5 : 3));
+        int vertical = ui.dp(compact ? 7 : relaxed ? 14 : 8);
+        setPadding(0, 0, 0, ui.dp(relaxed ? 4 : 2));
         card = ui.row();
-        card.setPadding(ui.dp(12), vertical, 0, vertical);
-        card.setMinimumHeight(ui.dp(compact ? 62 : 72));
+        card.setPadding(ui.dp(11), vertical, 0, vertical);
+        card.setMinimumHeight(ui.dp(compact ? 58 : relaxed ? 76 : 66));
         card.setFocusable(true);
         ui.focus(card, ui.primary, 12);
         ui.pressScale(card, 0.985f);
@@ -73,7 +78,7 @@ final class DocumentRow extends LinearLayout {
         column.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         card.addView(column, flex());
         LinearLayout heading = stacked ? ui.column() : ui.row();
-        title = ui.text("", relaxed ? 18 : compact ? 16 : 17, ui.onSurface, true);
+        title = ui.text("", relaxed ? 17.5f : compact ? 15.5f : 16.5f, ui.onSurface, true);
         title.setMaxLines(stacked ? Integer.MAX_VALUE : 3);
         title.setEllipsize(TextUtils.TruncateAt.END);
         heading.addView(title, stacked ? line() : flex());
@@ -93,14 +98,14 @@ final class DocumentRow extends LinearLayout {
         if (stacked) heading.addView(meta);
         column.addView(heading);
 
-        identity = ui.text("", relaxed ? 15 : 14, ui.onSurfaceVariant, false);
+        identity = ui.text("", relaxed ? 14.5f : 13.5f, ui.onSurfaceVariant, false);
         identity.setFontFeatureSettings("tnum");
-        identity.setPadding(0, ui.dp(relaxed ? 7 : 4), 0, 0);
+        identity.setPadding(0, ui.dp(relaxed ? 6 : 3), 0, 0);
         column.addView(identity, line());
 
-        summary = ui.text("", relaxed ? 15 : 13, ui.onSurfaceVariant, false);
-        summary.setPadding(0, ui.dp(relaxed ? 9 : 4), 0, 0);
-        summary.setMaxLines(stacked || relaxed ? Integer.MAX_VALUE : 2);
+        summary = ui.text("", relaxed ? 14.5f : 12.5f, ui.onSurfaceVariant, false);
+        summary.setPadding(0, ui.dp(relaxed ? 8 : 3), 0, 0);
+        summary.setMaxLines(stacked || relaxed ? Integer.MAX_VALUE : 1);
         summary.setEllipsize(TextUtils.TruncateAt.END);
         column.addView(summary, line());
 
@@ -123,7 +128,8 @@ final class DocumentRow extends LinearLayout {
         card.setOnClickListener(v -> {
             if (selectable) {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                toggle.accept(paper);
+                if (pack != null) togglePack.accept(pack);
+                else toggle.accept(paper);
             } else {
                 show.onClick(v);
             }
@@ -138,7 +144,7 @@ final class DocumentRow extends LinearLayout {
                 super.onInitializeAccessibilityNodeInfo(host, info);
                 info.setClassName(selectable ? "android.widget.CheckBox" : "android.widget.Button");
                 info.setCheckable(selectable);
-                info.setChecked(order != null);
+                info.setChecked(marked);
             }
         });
     }
@@ -152,8 +158,23 @@ final class DocumentRow extends LinearLayout {
     }
 
     void bind(Paper item, boolean selectable, Integer order) {
+        bindPaper(item, selectable);
+        checkMode = false;
+        setOrder(selectable ? order : null);
+    }
+
+    /** 清理多选：用勾选标记而不是打印序号，避免和未打印页的打印顺序混淆。 */
+    void bindCleanup(Paper item, boolean selectable, boolean checked) {
+        bindPaper(item, selectable);
+        checkMode = true;
+        more.setVisibility(selectable ? GONE : VISIBLE);
+        setCheck(selectable && checked);
+    }
+
+    private void bindPaper(Paper item, boolean selectable) {
         paper = item;
         pack = null;
+        more.setVisibility(VISIBLE);
         this.selectable = selectable;
         title.setText(item.title());
         time.setText(item.printedAt > 0 ? item.printedLabel() : item.timeLabel());
@@ -166,7 +187,6 @@ final class DocumentRow extends LinearLayout {
         detail(compact ? "" : item.summaryLine());
         description = item.spoken();
         more.setContentDescription(item.shortTitle() + "，纸单详情与操作");
-        setOrder(selectable ? order : null);
     }
 
     private void codes(String board, String outbound) {
@@ -223,10 +243,28 @@ final class DocumentRow extends LinearLayout {
     }
 
     void bind(PrintPack item) {
+        bindPack(item);
+        checkMode = false;
+        selectable = false;
+        setOrder(null);
+    }
+
+    void bindCleanup(PrintPack item, boolean selectable, boolean checked) {
+        bindPack(item);
+        this.selectable = selectable;
+        checkMode = true;
+        more.setVisibility(selectable ? GONE : VISIBLE);
+        setCheck(selectable && checked);
+        if (!selectable) marker.setVisibility(GONE);
+    }
+
+    private void bindPack(PrintPack item) {
         paper = null;
         pack = item;
+        more.setVisibility(VISIBLE);
         selectable = false;
         order = null;
+        marked = false;
         marker.setVisibility(GONE);
         title.setText(item.manifest ? item.count() + " 份纸单"
                 + (item.copies > 1 ? " × " + item.copies : "")
@@ -244,7 +282,8 @@ final class DocumentRow extends LinearLayout {
         detail(!item.manifest ? "缺少清单，打印后请手动标记"
                 : item.stale ? "含 " + item.staleCount() + " 份旧版，打印前请核对"
                 : item.printedCount > 0 && !item.printed ? "可只打印剩余的纸单" : "");
-        card.setContentDescription(item.spoken() + "，" + firstItem);
+        description = item.spoken() + "，" + firstItem;
+        card.setContentDescription(description);
         more.setContentDescription(item.timeLabel() + "，打印包详情");
     }
 
@@ -282,18 +321,38 @@ final class DocumentRow extends LinearLayout {
             }
         }
         order = next;
+        marked = next != null;
         card.setContentDescription(order == null ? description : description + "，打印顺序第 " + order + " 份");
+    }
+
+    private void setCheck(boolean checked) {
+        marked = checked;
+        order = checked ? 1 : null;
+        marker.setVisibility(selectable ? VISIBLE : GONE);
+        if (selectable) {
+            marker.setText(checked ? "✓" : "");
+            marker.setSelected(checked);
+            marker.setBackground(checked ? ui.rounded(ui.primary, 8)
+                    : ui.stroked(ui.surfaceLow, 20, ui.outline, 1.5f));
+        }
+        if (!selectable) {
+            card.setContentDescription(description);
+        } else if (!checkMode) {
+            card.setContentDescription(description);
+        } else {
+            card.setContentDescription(description + (checked ? "，已选中待清理" : "，未选中"));
+        }
     }
 
     void group(boolean first, boolean last) {
         this.first = first;
         this.last = last;
-        int next = (first ? 1 : 0) | (last ? 2 : 0) | (order != null ? 4 : 0);
+        int next = (first ? 1 : 0) | (last ? 2 : 0) | (marked ? 4 : 0);
         if (shape == next) return;
         shape = next;
-        int top = first ? 22 : order == null ? 6 : 14;
-        int bottom = last ? 22 : order == null ? 6 : 14;
-        card.setBackground(ui.ripple(ui.corners(order != null ? ui.primaryContainer : ui.surfaceLow,
+        int top = first ? 22 : marked ? 14 : 6;
+        int bottom = last ? 22 : marked ? 14 : 6;
+        card.setBackground(ui.ripple(ui.corners(marked ? ui.primaryContainer : ui.surfaceLow,
                 top, top, bottom, bottom), ui.onSurface));
     }
 }

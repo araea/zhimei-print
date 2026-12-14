@@ -25,20 +25,23 @@ final class PaperIndex {
     final Map<String, JSONObject> packs;
     final long updatedAt;
     final String error;
+    /** 知微的自动清理保留天数；索引未带这个字段时 -1。 */
+    final int keepDays;
     /** 文件版本指纹，供扫描缓存判断是否可复用上一次解析结果。 */
     final long stamp;
 
     private PaperIndex(Map<String, JSONObject> entries, Map<String, JSONObject> packs,
-                       long updatedAt, String error, long stamp) {
+                       long updatedAt, String error, int keepDays, long stamp) {
         this.entries = entries;
         this.packs = packs;
         this.updatedAt = updatedAt;
         this.error = error;
+        this.keepDays = keepDays;
         this.stamp = stamp;
     }
 
     static PaperIndex empty(String error) {
-        return new PaperIndex(Collections.emptyMap(), Collections.emptyMap(), 0, error, 0);
+        return new PaperIndex(Collections.emptyMap(), Collections.emptyMap(), 0, error, -1, 0);
     }
 
     private static final Object CACHE_LOCK = new Object();
@@ -79,7 +82,7 @@ final class PaperIndex {
         PaperIndex parsed;
         if (size > MAX_BYTES) {
             parsed = new PaperIndex(Collections.emptyMap(), Collections.emptyMap(), updatedAt,
-                    "索引文件过大", stamp(mtime, size, key));
+                    "索引文件过大", -1, stamp(mtime, size, key));
         } else {
             try {
                 byte[] raw = Files.readAllBytes(file.toPath());
@@ -87,20 +90,23 @@ final class PaperIndex {
                 int version = rootJson.optInt("version", 0);
                 if (version != 1 && version != 2) {
                     parsed = new PaperIndex(Collections.emptyMap(), Collections.emptyMap(),
-                            updatedAt, "索引版本不认识", stamp(mtime, size, key));
+                            updatedAt, "索引版本不认识", -1, stamp(mtime, size, key));
                 } else {
                     JSONObject papers = rootJson.optJSONObject("papers");
                     JSONObject packs = rootJson.optJSONObject("packs");
                     if (papers == null) papers = new JSONObject();
                     if (packs == null) packs = new JSONObject();
+                    int keepDays = rootJson.optInt("pdf_keep_days",
+                            rootJson.optInt("keep_days", -1));
+                    if (keepDays < 0 || keepDays > 3650) keepDays = -1;
                     parsed = new PaperIndex(readMap(papers), readMap(packs), updatedAt, null,
-                            stamp(mtime, size, key));
+                            keepDays, stamp(mtime, size, key));
                 }
             } catch (Exception error) {
                 parsed = new PaperIndex(Collections.emptyMap(), Collections.emptyMap(), updatedAt,
                         "索引读不出来：" + (error.getMessage() == null
                                 ? error.getClass().getSimpleName() : error.getMessage()),
-                        stamp(mtime, size, key));
+                        -1, stamp(mtime, size, key));
             }
         }
         synchronized (CACHE_LOCK) {
