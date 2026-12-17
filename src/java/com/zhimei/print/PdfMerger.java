@@ -93,7 +93,7 @@ final class PdfMerger {
             if (totalBytes > MAX_INPUT_BYTES) {
                 throw new MergeException("所选纸单总量太大，请分批打印");
             }
-            byte[] raw = read(input);
+            byte[] raw = repairDelivery(read(input), input.getName());
             Doc doc;
             try {
                 doc = Doc.parse(raw);
@@ -201,6 +201,254 @@ final class PdfMerger {
         }
     }
 
+
+    // ------------------------------------------------------------------ 配送单补全
+
+    /**
+     * WMS 刚出单时，报表偶尔还没带上「配送编号」文本和由它生成的 Code128 条码。
+     * 这里不改页面尺寸与已有内容，只在原来空着的编号格位和条码格位补上编号与矢量条码。
+     * 已经带编号的 PDF、非配送单或无法识别的 PDF 原样返回。
+     */
+    static byte[] repairDelivery(byte[] raw, String fileName) {
+        String deliveryNo = deliveryNumber(fileName);
+        if (deliveryNo == null || raw == null || raw.length < 16) {
+            return raw;
+        }
+        try {
+            Doc doc = Doc.parse(raw);
+            if (doc.encrypted) {
+                return raw;
+            }
+            List<Page> pages = doc.pages();
+            Map<Integer, byte[]> overrides = new HashMap<>();
+            byte[] title = "看板件配送单".getBytes(StandardCharsets.UTF_16BE);
+            byte[] number = deliveryNo.getBytes(StandardCharsets.US_ASCII);
+            for (Page page : pages) {
+                byte[] content = pageContent(doc, page);
+                if (content == null || !contains(content, title) || contains(content, number)) {
+                    continue;
+                }
+                overrides.put(page.objNum, patchDeliveryContent(content, deliveryNo));
+            }
+            if (overrides.isEmpty()) {
+                return raw;
+            }
+            Target target = new Target();
+            target.add(doc, pages, 1, overrides);
+            return target.write();
+        } catch (Exception error) {
+            // 补全是兜底增强：解析不了时保留原文件，让后续打印流程照旧处理。
+            return raw;
+        }
+    }
+
+    private static String deliveryNumber(String fileName) {
+        if (fileName == null || !fileName.contains("看板件配送单")) {
+            return null;
+        }
+        int end = fileName.length();
+        if (fileName.regionMatches(true, end - 4, ".pdf", 0, 4)) {
+            end -= 4;
+        }
+        int at = fileName.indexOf("RLN", 0);
+        if (at < 0 || at >= end) {
+            return null;
+        }
+        String candidate = fileName.substring(at, end);
+        if (candidate.length() <= 4 || !candidate.contains("-")) {
+            return null;
+        }
+        for (int i = 0; i < candidate.length(); i++) {
+            char c = candidate.charAt(i);
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9') || c == '-')) {
+                return null;
+            }
+        }
+        return candidate;
+    }
+
+    private static byte[] pageContent(Doc doc, Page page) throws MergeException {
+        if (page.contents == null) {
+            return null;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        collectContent(doc, page.contents, out, 0);
+        return out.toByteArray();
+    }
+
+    private static void collectContent(Doc doc, Obj object, ByteArrayOutputStream out, int depth)
+            throws MergeException {
+        if (depth > 16) {
+            throw new MergeException("页面内容层级过深");
+        }
+        Obj value = doc.resolve(object);
+        if (value instanceof PStream) {
+            byte[] data = doc.decode((PStream) value);
+            out.write(data, 0, data.length);
+            out.write('\n');
+        } else if (value instanceof PArray) {
+            for (Obj item : ((PArray) value).items) {
+                collectContent(doc, item, out, depth + 1);
+            }
+        }
+    }
+
+    private static byte[] patchDeliveryContent(byte[] content, String deliveryNo)
+            throws MergeException {
+        byte[] overlay = deliveryOverlay(deliveryNo);
+        int end = content.length;
+        while (end > 0 && isPdfSpace(content[end - 1])) {
+            end--;
+        }
+        boolean wrapped = content.length >= 2 && content[0] == 'q'
+                && (content[1] == '\n' || content[1] == '\r') && end > 0
+                && content[end - 1] == 'Q';
+        ByteArrayOutputStream out = new ByteArrayOutputStream(content.length + overlay.length + 8);
+        if (wrapped) {
+            out.write(content, 0, end - 1);
+            out.write('\n');
+            out.write(overlay, 0, overlay.length);
+            out.write(content, end - 1, content.length - (end - 1));
+        } else {
+            out.write(content, 0, content.length);
+            if (content.length == 0 || content[content.length - 1] != '\n') {
+                out.write('\n');
+            }
+            out.write(overlay, 0, overlay.length);
+        }
+        return out.toByteArray();
+    }
+
+    private static boolean isPdfSpace(byte value) {
+        return value == 0 || value == 9 || value == 10 || value == 12 || value == 13 || value == 32;
+    }
+
+    private static boolean contains(byte[] haystack, byte[] needle) {
+        if (needle.length == 0 || haystack.length < needle.length) {
+            return false;
+        }
+        outer:
+        for (int i = 0; i <= haystack.length - needle.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) {
+                    continue outer;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static byte[] deliveryOverlay(String deliveryNo) throws MergeException {
+        StringBuilder ops = new StringBuilder(2048);
+        ops.append("q\n");
+        // 白色底只盖条码格位，数字和条码保持黑色矢量。
+        ops.append("1 g\n9 12.43 213 40.57 re f\n");
+        ops.append("0 g\nBT\n/F1 7 Tf\n1 0 0 1 56.14 148.26 Tm\n(");
+        ops.append(deliveryNo);
+        ops.append(")Tj\nET\n");
+        appendCode128(ops, deliveryNo);
+        ops.append("Q\n");
+        return ops.toString().getBytes(StandardCharsets.US_ASCII);
+    }
+
+    private static final String[] CODE128 = {
+            "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312",
+            "132212", "221213", "221312", "231212", "112232", "122132", "122231", "113222",
+            "123122", "123221", "223211", "221132", "221231", "213212", "223112", "312131",
+            "311222", "321122", "321221", "312212", "322112", "322211", "212123", "212321",
+            "232121", "111323", "131123", "131321", "112313", "132113", "132311", "211313",
+            "231113", "231311", "112133", "112331", "132131", "113123", "113321", "133121",
+            "313121", "211331", "231131", "213113", "213311", "213131", "311123", "311321",
+            "331121", "312113", "312311", "332111", "314111", "221411", "431111", "111224",
+            "111422", "121124", "121421", "141122", "141221", "112214", "112412", "122114",
+            "122411", "142112", "142211", "241211", "221114", "413111", "241112", "134111",
+            "111242", "121142", "121241", "114212", "124112", "124211", "411212", "421112",
+            "421211", "212141", "214121", "412121", "111143", "111341", "131141", "114113",
+            "114311", "411113", "411311", "113141", "114131", "311141", "411131", "211412",
+            "211214", "211232", "2331112"
+    };
+
+    private static void appendCode128(StringBuilder ops, String text) throws MergeException {
+        int[] values = code128Symbols(text);
+        int modules = 0;
+        for (int value : values) {
+            modules += value == 106 ? 13 : 11;
+        }
+        // 与 WMS 原版条码一致：213×40.57 的图片里，左右各留 5/210 白边，条码本体 200/210 宽。
+        double left = 9.0 + 5.0 / 210.0 * 213.0;
+        double width = 200.0 / 210.0 * 213.0;
+        double y = 12.43;
+        double height = 40.57;
+        double module = width / modules;
+        double x = left;
+        ops.append("0 g\n");
+        for (int value : values) {
+            String pattern = CODE128[value];
+            for (int i = 0; i < pattern.length(); i++) {
+                double w = (pattern.charAt(i) - '0') * module;
+                if ((i & 1) == 0) {
+                    ops.append(format3(x)).append(' ').append(format3(y)).append(' ')
+                            .append(format3(w)).append(' ').append(format3(height)).append(" re f\n");
+                }
+                x += w;
+            }
+        }
+    }
+
+    private static String format3(double value) {
+        return String.format(Locale.ROOT, "%.3f", value);
+    }
+
+    private static int[] code128Symbols(String text) throws MergeException {
+        List<Integer> values = new ArrayList<>();
+        values.add(104); // START B
+        boolean c = false;
+        int i = 0;
+        while (i < text.length()) {
+            if (!c) {
+                int run = 0;
+                while (i + run < text.length() && digit(text.charAt(i + run))) {
+                    run++;
+                }
+                if (run >= 6) {
+                    values.add(99); // CODE C
+                    c = true;
+                    continue;
+                }
+                char ch = text.charAt(i);
+                if (ch < 32 || ch > 126) {
+                    throw new MergeException("配送编号含无法编码的字符");
+                }
+                values.add(ch - 32);
+                i++;
+            } else if (i + 1 < text.length() && digit(text.charAt(i))
+                    && digit(text.charAt(i + 1))) {
+                values.add((text.charAt(i) - '0') * 10 + (text.charAt(i + 1) - '0'));
+                i += 2;
+            } else {
+                values.add(100); // CODE B
+                c = false;
+            }
+        }
+        int sum = values.get(0);
+        for (int k = 1; k < values.size(); k++) {
+            sum += k * values.get(k);
+        }
+        values.add(sum % 103);
+        values.add(106); // STOP
+        int[] out = new int[values.size()];
+        for (int k = 0; k < out.length; k++) {
+            out[k] = values.get(k);
+        }
+        return out;
+    }
+
+    private static boolean digit(char c) {
+        return c >= '0' && c <= '9';
+    }
+
     // ------------------------------------------------------------------ 写出
 
     private static final class Target {
@@ -226,6 +474,11 @@ final class PdfMerger {
         }
 
         void add(Doc doc, List<Page> pages, int copies) throws MergeException {
+            add(doc, pages, copies, null);
+        }
+
+        void add(Doc doc, List<Page> pages, int copies,
+                 Map<Integer, byte[]> contentOverrides) throws MergeException {
             doc.memo.clear();
             // 每份纸单连续重复 copies 次：左后、左后、右后、右后。
             // memo 不按份清空，重复的那几份共用字体与图片，文件不会成倍变大。
@@ -245,7 +498,13 @@ final class PdfMerger {
                     out.put("Rotate", copyOr(doc, page.rotate, null));
                 }
                 out.put("Resources", copyOr(doc, page.resources, new PDict()));
-                if (page.contents != null) {
+                byte[] override = contentOverrides == null ? null
+                        : contentOverrides.get(page.objNum);
+                if (override != null) {
+                    int streamId = alloc();
+                    objects.put(streamId, new PStream(new PDict(), override));
+                    out.put("Contents", new PRef(streamId));
+                } else if (page.contents != null) {
                     out.put("Contents", copyOr(doc, page.contents, null));
                 } else {
                     out.put("Contents", emptyStream());

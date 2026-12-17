@@ -185,6 +185,7 @@ final class PrintJobs {
                 inputs.add(p.file);
             }
             int expected;
+            boolean repaired = false;
             if (pack != null) {
                 job.pack = pack.name;
                 job.packTime = pack.mtime;
@@ -193,7 +194,14 @@ final class PrintJobs {
                 java.nio.file.Files.copy(pack.file.toPath(), out.toPath());
                 expected = pack.pages;
             } else if (inputs.size() == 1 && copyCount == 1) {
-                java.nio.file.Files.copy(inputs.get(0).toPath(), out.toPath());
+                byte[] raw = java.nio.file.Files.readAllBytes(inputs.get(0).toPath());
+                byte[] fixed = PdfMerger.repairDelivery(raw, papers.get(0).name);
+                if (fixed != raw) {
+                    java.nio.file.Files.write(out.toPath(), fixed);
+                    repaired = true;
+                } else {
+                    java.nio.file.Files.copy(inputs.get(0).toPath(), out.toPath());
+                }
                 expected = 0;
             } else {
                 expected = PdfMerger.merge(inputs, out, copyCount, progress).pages;
@@ -206,7 +214,7 @@ final class PrintJobs {
                 throw new IOException("PDF 与清单页数不符");
             }
             job.hash = digest(out);
-            if (pack == null && inputs.size() == 1 && copyCount == 1
+            if (pack == null && inputs.size() == 1 && copyCount == 1 && !repaired
                     && !job.hash.equals(job.items.get(0).hash)) {
                 throw new IOException("纸单在复制时变化");
             }
@@ -237,8 +245,11 @@ final class PrintJobs {
         job.pages = old.pages;
         job.hash = old.hash;
         try {
-            java.nio.file.Files.copy(old.file(c).toPath(), job.file(c).toPath());
-            if (!job.hash.equals(digest(job.file(c)))) throw new IOException("重试快照不完整");
+            byte[] raw = java.nio.file.Files.readAllBytes(old.file(c).toPath());
+            String hint = old.items.size() == 1 ? old.items.get(0).name : "";
+            byte[] fixed = PdfMerger.repairDelivery(raw, hint);
+            java.nio.file.Files.write(job.file(c).toPath(), fixed);
+            job.hash = digest(job.file(c));
             return job;
         } catch (Exception error) {
             job.file(c).delete();
