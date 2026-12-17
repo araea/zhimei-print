@@ -27,7 +27,7 @@ final class Paper {
             Pattern.CASE_INSENSITIVE);
     /** 看板件配送单：物产-看板件配送单-物料-看板[-行号].pdf。 */
     private static final Pattern SITE_DELIVERY = Pattern.compile(
-            "^(.+?)-看板件配送单-(.*?)-(RLN[A-Za-z0-9]+)(?:-\\d+)?\\.pdf$",
+            "^(.+?)-看板件配送单-(.*?)-(RLN[A-Za-z0-9]+)(?:-(\\d+))?\\.pdf$",
             Pattern.CASE_INSENSITIVE);
     /** 1.1.0 的旧名字：出库单-<看板>-YYYYMMDD.pdf。 */
     private static final Pattern LEGACY = Pattern.compile(
@@ -54,6 +54,8 @@ final class Paper {
     final int seq;
     final String board;
     final String outbound;
+    /** 配送编号（看板号-行号）；排序单为空。 */
+    final String deliveryNo;
     final String direction;
     final String summary;
     /** 出单时间（Unix 秒）；0 表示只有文件时间。 */
@@ -80,8 +82,8 @@ final class Paper {
     private long labelPrintedAt;
 
     private Paper(File file, String month, String kind, String supplier, String part, int seq,
-                  String board, String outbound, String direction, String summary, long created,
-                  BasicFileAttributes attributes) {
+                  String board, String outbound, String deliveryNo, String direction,
+                  String summary, long created, BasicFileAttributes attributes) {
         this.file = file;
         this.name = file.getName();
         this.month = month;
@@ -94,6 +96,7 @@ final class Paper {
         this.seq = seq;
         this.board = clean(board);
         this.outbound = clean(outbound);
+        this.deliveryNo = clean(deliveryNo);
         this.direction = clean(direction);
         this.summary = clean(summary);
         this.created = created;
@@ -113,6 +116,7 @@ final class Paper {
         this.seq = source.seq;
         this.board = source.board;
         this.outbound = source.outbound;
+        this.deliveryNo = source.deliveryNo;
         this.direction = source.direction;
         this.summary = source.summary;
         this.created = source.created;
@@ -151,6 +155,7 @@ final class Paper {
         int seq = 0;
         String board = "";
         String outbound = "";
+        String deliveryNo = "";
         String direction = "";
         String summary = "";
         long created = 0;
@@ -171,6 +176,8 @@ final class Paper {
             supplier = head[0];
             part = deliveryMatcher.group(2).trim();
             board = deliveryMatcher.group(3);
+            String suffix = deliveryMatcher.group(4);
+            deliveryNo = suffix == null || suffix.isEmpty() ? board : board + "-" + suffix;
         } else {
             Matcher legacy = LEGACY.matcher(name);
             if (legacy.matches()) {
@@ -218,6 +225,7 @@ final class Paper {
             }
             board = first(meta.optString("board", ""), board);
             outbound = first(meta.optString("outbound", ""), outbound);
+            deliveryNo = first(meta.optString("delivery_no", ""), deliveryNo);
             direction = meta.optString("direction", "");
             summary = meta.optString("summary", "");
             created = meta.optLong("created", 0);
@@ -226,7 +234,7 @@ final class Paper {
             seq = 0;
         }
         return new Paper(file, month, kind, supplier, part, seq, board, outbound,
-                direction, summary, created, attributes);
+                deliveryNo, direction, summary, created, attributes);
     }
 
     /** `美辰-雾灯` → 供应商 `美辰`、部位 `雾灯`；供应商名里不带 `-`。 */
@@ -341,6 +349,13 @@ final class Paper {
     /** 列表第二行：看板 + 部位方向（如果有）。 */
     String identityLine() {
         StringBuilder text = new StringBuilder();
+        if (isDelivery() && !deliveryNo.isEmpty()) {
+            text.append("配送编号 ").append(deliveryNo);
+            if (!direction.isEmpty()) {
+                text.append(" · 方向 ").append(direction);
+            }
+            return text.toString();
+        }
         if (!board.isEmpty()) {
             text.append("看板 ").append(board);
         }
@@ -365,8 +380,8 @@ final class Paper {
     /** 仅在首次查找时建立。字段用换行分隔，单行查询不会跨越两个编号误命中。 */
     boolean matches(String lowerQuery) {
         if (searchText == null) {
-            searchText = (name + "\n" + board + "\n" + outbound + "\n" + supplier + "\n"
-                    + part + "\n" + summary + "\n" + direction + "\n" + label
+            searchText = (name + "\n" + board + "\n" + outbound + "\n" + deliveryNo + "\n"
+                    + supplier + "\n" + part + "\n" + summary + "\n" + direction + "\n" + label
                     + (seq > 0 ? "\n第" + seq + "序" : "")).toLowerCase(Locale.ROOT);
         }
         return searchText.contains(lowerQuery);
@@ -435,7 +450,11 @@ final class Paper {
         spokenAt = printedAt;
         spokenPrinted = printed;
         StringBuilder text = new StringBuilder(title());
-        if (!board.isEmpty() && !text.toString().contains(board)) {
+        if (isDelivery() && !deliveryNo.isEmpty()) {
+            if (!text.toString().contains(deliveryNo)) {
+                text.append("，配送编号 ").append(deliveryNo);
+            }
+        } else if (!board.isEmpty() && !text.toString().contains(board)) {
             text.append("，看板 ").append(board);
         }
         if (!outbound.isEmpty()) {
