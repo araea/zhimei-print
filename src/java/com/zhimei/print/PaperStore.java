@@ -352,8 +352,9 @@ final class PaperStore {
      *
      * <p>只处理：版本与扫描时一致、共享状态里仍是已打印、没有被任务占用、也不在
      * 待核对任务保护名单里的文件。任何一项条件不满足就跳过并计数，绝不删未打印
-     * 或正在使用的文件。索引由知微维护，App 不改索引，下一次知微 prune 会清掉
-     * 不存在文件的条目。</p>
+     * 或正在使用的文件。纸单的状态条目保留为带 {@code deleted_at} 的墓碑，供知微
+     * 判断这份已打印并别再拉回；索引由知微维护，下一次知微 prune 会清掉不存在
+     * 文件的条目。</p>
      */
     static CleanupResult deletePrinted(List<Paper> papers, List<PrintPack> packs,
                                        Set<String> protectedPapers, Set<String> protectedPacks)
@@ -430,7 +431,12 @@ final class PaperStore {
                     }
                     result.papers++;
                     result.bytes += paper.size;
-                    files.remove(paper.name);
+                    // 保留已清理墓碑：知微按共享状态判断「这份已打印过」，
+                    // 删掉条目会让它在下次合并待出库单时把同一份 PDF 重新拉回来。
+                    entry.remove("attempt");
+                    entry.put("pinned_until", 0);
+                    entry.put("last_seen", now);
+                    entry.put("deleted_at", now);
                     dirty = true;
                     removeEmptyMonth(root, paper.file.getParentFile());
                 }
