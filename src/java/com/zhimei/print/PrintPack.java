@@ -141,6 +141,18 @@ final class PrintPack {
         return items.size();
     }
 
+    /** 包里是否有看板件配送单：它们永远只排 1 份，不参与 App 的份数差异提示。 */
+    boolean hasDelivery() {
+        for (Item item : items) if (item.isDelivery()) return true;
+        return false;
+    }
+
+    /** 包里是否有排序单：只有排序单会按配置的份数重复排版。 */
+    boolean hasBoard() {
+        for (Item item : items) if (!item.isDelivery()) return true;
+        return false;
+    }
+
     /** 还没打印、且当前文件仍与包内版本一致的成员；可以安全地用来「只打剩余」。 */
     List<Item> currentUnprinted() {
         List<Item> out = new ArrayList<>();

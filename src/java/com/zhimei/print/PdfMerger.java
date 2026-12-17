@@ -27,8 +27,9 @@ import java.util.zip.Inflater;
  * <p>支持 PDF 1.0–1.7 的经典 xref 表、xref 流、对象流与增量更新；遇到加密、
  * 未知过滤器或损坏的对象时直接失败，由调用方退回逐份打印，绝不静默丢页。</p>
  *
- * <p>可以按「打印份数」重复：每份纸单选出的页连续搬 `copies` 遍，输出就是
- * 左后、左后、右后、右后。重复的页共用同一份字体与图片对象，文件不会成倍变大。</p>
+ * <p>可以按「打印份数」重复：每份排序单选出的页连续搬 `copies` 遍，输出就是
+ * 左后、左后、右后、右后；看板件配送单是随货标签，永远只搬 1 遍。重复的页共用
+ * 同一份字体与图片对象，文件不会成倍变大。</p>
  */
 final class PdfMerger {
     /** 合并上限：纸单场景远小于这个数，封顶只防坏文件把内存吃光。 */
@@ -72,17 +73,39 @@ final class PdfMerger {
 
     static Result merge(List<File> inputs, File output, int copies, Progress progress)
             throws MergeException {
+        if (copies < 1 || copies > MAX_COPIES) {
+            throw new MergeException("打印份数须在 1 到 " + MAX_COPIES + " 之间");
+        }
+        List<Integer> perInput = new ArrayList<>();
+        if (inputs != null) {
+            for (int i = 0; i < inputs.size(); i++) perInput.add(copies);
+        }
+        return merge(inputs, perInput, output, progress);
+    }
+
+    /**
+     * 每份输入各自带打印份数：看板件配送单固定 1 份，排序单跟随用户选的份数。
+     * 份数为 1 的纸单照原页搬运，不会被重复。
+     */
+    static Result merge(List<File> inputs, List<Integer> copiesPerInput, File output,
+                        Progress progress) throws MergeException {
         if (inputs == null || inputs.isEmpty()) {
             throw new MergeException("没有要合并的纸单");
         }
-        if (copies < 1 || copies > MAX_COPIES) {
-            throw new MergeException("打印份数须在 1 到 " + MAX_COPIES + " 之间");
+        if (copiesPerInput == null || copiesPerInput.size() != inputs.size()) {
+            throw new MergeException("合并份数与纸单数量不一致");
         }
         Target target = new Target();
         int totalPages = 0;
         long totalBytes = 0;
+        boolean repeated = false;
         for (int index = 0; index < inputs.size(); index++) {
             File input = inputs.get(index);
+            Integer rawCopies = copiesPerInput.get(index);
+            int copies = rawCopies == null ? 1 : rawCopies;
+            if (copies < 1 || copies > MAX_COPIES) {
+                throw new MergeException("打印份数须在 1 到 " + MAX_COPIES + " 之间");
+            }
             if (input == null || !input.isFile()) {
                 throw new MergeException("纸单不存在：" + (input == null ? "" : input.getName()));
             }
@@ -113,9 +136,10 @@ final class PdfMerger {
                 throw new MergeException("PDF 没有页面：" + input.getName());
             }
             totalPages += pages.size() * copies;
+            repeated |= copies > 1;
             if (totalPages > MAX_PAGES) {
-                throw new MergeException(copies > 1
-                        ? "合并后超过 " + MAX_PAGES + " 页（含每份 " + copies + " 份），请减少份数或分批打印"
+                throw new MergeException(repeated
+                        ? "合并后超过 " + MAX_PAGES + " 页（含打印份数），请减少份数或分批打印"
                         : "合并后超过 " + MAX_PAGES + " 页，请分批打印");
             }
             try {

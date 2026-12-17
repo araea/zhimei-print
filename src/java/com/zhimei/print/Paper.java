@@ -278,6 +278,14 @@ final class Paper {
         return "delivery".equals(kind);
     }
 
+    /**
+     * 这份纸单在合并打印里的实际份数：看板件配送单是随货标签，无论用户选几份
+     * 都只出 1 份；排序单按用户选的份数重复。
+     */
+    int copiesFor(int requested) {
+        return isDelivery() ? 1 : Math.max(1, requested);
+    }
+
     /** 打印状态、队列提示里用的短标题。 */
     String title() {
         if (title == null) title = buildTitle();

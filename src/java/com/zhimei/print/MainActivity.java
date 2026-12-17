@@ -1205,11 +1205,13 @@ public final class MainActivity extends Activity {
         int count = selected.size();
         selectionOrder.clear();
         Paper first = null;
+        int effectiveCopies = 1;
         if (snapshot != null && count > 0) {
             int order = 1;
             for (Paper paper : snapshot.unprinted) {
                 if (selected.contains(paper.name)) {
                     if (first == null) first = paper;
+                    effectiveCopies = Math.max(effectiveCopies, paper.copiesFor(printCopies));
                     selectionOrder.put(paper.name, order++);
                     if (order > count) break;
                 }
@@ -1258,7 +1260,7 @@ public final class MainActivity extends Activity {
             String hint = first == null || ui.largeType() ? "打印顺序" : "首份 " + first.queueLabel();
             if (hiddenCount > 0) hint = "含结果外 " + hiddenCount + " 份";
             selection.setText("已选 " + count + " 份  ·  " + hint);
-            print.setText(hiddenCount > 0 ? "核对所选" : printLabel(count));
+            print.setText(hiddenCount > 0 ? "核对所选" : printLabel(count, effectiveCopies));
         } else if (filtered) {
             print.setText("打印结果" + (ui.largeType() ? "" : " " + matches.size() + " 份"));
         } else {
@@ -1278,25 +1280,25 @@ public final class MainActivity extends Activity {
     }
 
     /** 打印份数的短标记：1 份时什么都不加。 */
-    private String copiesLabel() {
-        return printCopies > 1 ? " × " + printCopies : "";
+    private static String copiesLabel(int copies) {
+        return copies > 1 ? " × " + copies : "";
     }
 
     /** 底栏按钮文字：份数大于 1 时直接写出，免得点进去才知道会多出几份。 */
-    private String printLabel(int count) {
+    private String printLabel(int count, int effectiveCopies) {
         if (count <= 1) {
-            return printCopies > 1 ? "打印 1 份" + copiesLabel() : "打印 1 份";
+            return effectiveCopies > 1 ? "打印 1 份" + copiesLabel(effectiveCopies) : "打印 1 份";
         }
         String base = (mergePreferred ? "合并打印" : "逐份打印")
                 + (ui.largeType() ? "" : " " + count + " 份");
-        return mergePreferred ? base + copiesLabel() : base;
+        return mergePreferred ? base + copiesLabel(effectiveCopies) : base;
     }
 
     /** 份数改变时的一句说明：写清实际会怎么排，不让人对着数字猜。 */
     private static String copiesHint(int copies) {
         return copies > 1
-                ? "合并时每份纸单连续出 " + copies + " 份：左后、左后、右后、右后。"
-                + "按部位分好再订，不必自己重新分。"
+                ? "合并时每份排序单连续出 " + copies + " 份：左后、左后、右后、右后。"
+                + "看板件配送单是随货标签，始终只出 1 份。"
                 : "每份纸单出一份，合并后仍按出单顺序排列。";
     }
 
@@ -1324,7 +1326,8 @@ public final class MainActivity extends Activity {
             ui.segment(option, index, PdfMerger.MAX_COPIES, value == printCopies, idleBackground);
             option.setContentDescription(value == 1
                     ? "打印份数 1 份，每份纸单只出一次"
-                    : "打印份数 " + value + " 份，每份纸单连续出 " + value + " 份");
+                    : "打印份数 " + value + " 份，排序单连续出 " + value
+                    + " 份，看板件配送单固定 1 份");
             option.setOnClickListener(view -> {
                 if (value == printCopies) return;
                 printCopies = value;
@@ -1380,19 +1383,25 @@ public final class MainActivity extends Activity {
             updateSelection();
         });
         Runnable refresh = () -> {
-            boolean merged = mergeSelection(chosen.size());
+            boolean merged = mergeSelection(chosen);
+            int effectiveCopies = 1;
+            for (Paper paper : chosen) {
+                effectiveCopies = Math.max(effectiveCopies, paper.copiesFor(printCopies));
+            }
             // 多选逐份时改份数不生效，索性不摆出来，免得误以为会多打几份；
-            // 只选一份时仍摆着：把它调到 2 份就会改走合并，直接出一份两页。
-            copies.setVisibility(merged || chosen.size() == 1 ? View.VISIBLE : View.GONE);
-            hint.setText(printCopies > 1 && merged
-                    ? "按出单顺序合并，每份纸单连续出 " + printCopies + " 份，只打开一次打印预览。"
+            // 只选一份排序单时仍摆着：调到 2 份会改走合并；单份配送单固定 1 份，不摆。
+            boolean singleBoard = chosen.size() == 1 && !chosen.get(0).isDelivery();
+            copies.setVisibility(merged || singleBoard ? View.VISIBLE : View.GONE);
+            hint.setText(effectiveCopies > 1 && merged
+                    ? "按出单顺序合并，排序单每份连续出 " + effectiveCopies
+                    + " 份，看板件配送单固定 1 份，只打开一次打印预览。"
                     : merged ? "按出单顺序合并，只打开一次打印预览。"
                     : chosen.size() > 1 ? "按出单顺序逐份预览，每份的份数在预览里选。"
                     : "请在打印预览中点「开始打印」。");
             start.setText(chosen.size() > 1
-                    ? (merged ? "合并打印 " + chosen.size() + " 份" + copiesLabel()
+                    ? (merged ? "合并打印 " + chosen.size() + " 份" + copiesLabel(effectiveCopies)
                     : "逐份打印 " + chosen.size() + " 份")
-                    : merged ? "开始打印" + copiesLabel() : "开始打印");
+                    : merged ? "开始打印" + copiesLabel(effectiveCopies) : "开始打印");
         };
         refreshRef[0] = refresh;
         body.addView(copies);
@@ -2205,7 +2214,7 @@ public final class MainActivity extends Activity {
             scan(true);
             return;
         }
-        if (mergeSelection(chosen.size())) {
+        if (mergeSelection(chosen)) {
             startMerged(chosen);
         } else {
             startSequential(chosen);
@@ -2213,13 +2222,16 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * 走现场合并的路径：多选且勾了「合并」，或打印份数大于 1。
+     * 走现场合并的路径：多选且勾了「合并」，或只有排序单且打印份数大于 1。
      *
-     * <p>份数大于 1 时单份纸单也要合并：预览里的份数保持 1，出纸就是知微
-     * 排好的那一份；逐份模式下份数由打印预览自己的「份数」决定。</p>
+     * <p>份数大于 1 时单份排序单也要合并：预览里的份数保持 1，出纸就是知微
+     * 排好的那一份；看板件配送单固定 1 份，单份时不需要合并；逐份模式下份数
+     * 由打印预览自己的「份数」决定。</p>
      */
-    private boolean mergeSelection(int count) {
-        return count > 1 ? mergePreferred : printCopies > 1;
+    private boolean mergeSelection(List<Paper> papers) {
+        if (papers.size() > 1) return mergePreferred;
+        if (papers.isEmpty()) return false;
+        return papers.get(0).copiesFor(printCopies) > 1;
     }
 
     private void startSequential(List<Paper> papers) {
@@ -2264,8 +2276,15 @@ public final class MainActivity extends Activity {
 
     private void prepare(List<Paper> papers, PrintPack pack, PrintJobs.Job retry, boolean system,
                          int copies) {
+        boolean multiCopied = false;
+        for (Paper paper : papers) {
+            if (paper.copiesFor(copies) > 1) {
+                multiCopied = true;
+                break;
+            }
+        }
         final boolean merge = retry == null && pack == null
-                && (papers.size() > 1 || copies > 1);
+                && (papers.size() > 1 || multiCopied);
         final int ticket = ++preparationGeneration;
         final List<String> names = new ArrayList<>(selected);
         selected.clear();
@@ -2634,7 +2653,8 @@ public final class MainActivity extends Activity {
         barParams.setMargins(0, ui.dp(14), 0, ui.dp(4));
         body.addView(mergeProgressBar, barParams);
         TextView note = ui.text("保留原 PDF 的矢量文字与条码，不栅格化；"
-                + (printCopies > 1 ? "每份纸单连续出 " + printCopies + " 份；" : "")
+                + (printCopies > 1
+                ? "每份排序单连续出 " + printCopies + " 份，配送单固定 1 份；" : "")
                 + "合并完成后只打开一次打印预览。", 12, ui.onSurfaceVariant, false);
         note.setPadding(0, ui.dp(8), 0, 0);
         body.addView(note);
@@ -2737,7 +2757,8 @@ public final class MainActivity extends Activity {
         body.addView(title);
         TextView desc = ui.text(pack.statusLabel() + "  ·  " + pack.timeLabel()
                 + "  ·  " + pack.sizeLabel()
-                + (pack.copies > 1 ? "  ·  打印份数 " + pack.copies : ""), 14,
+                + (pack.copies > 1 ? "  ·  排序单每份 " + pack.copies + " 份"
+                + (pack.hasDelivery() ? "（配送单 1 份）" : "") : ""), 14,
                 ui.onSurfaceVariant, false);
         desc.setPadding(0, ui.dp(4), 0, 0);
         body.addView(desc);
@@ -2766,9 +2787,10 @@ public final class MainActivity extends Activity {
             params.setMargins(0, ui.dp(12), 0, 0);
             body.addView(warn, params);
         }
-        if (pack.manifest && pack.copies < printCopies) {
+        if (pack.manifest && pack.hasBoard() && pack.copies < printCopies) {
             // 包不按 App 的份数重新排：要么让知微按新份数重推，要么在预览里把份数设为 N。
-            TextView note = ui.text("这份包每份只排了 " + pack.copies + " 份。要按部位连续排 "
+            // 只有配送单的包不存在这个差异：配送单永远固定 1 份。
+            TextView note = ui.text("这份包每份排序单只排了 " + pack.copies + " 份。要按部位连续排 "
                     + printCopies + " 份，请把知微的打印份数改成 " + printCopies + " 重推一批；"
                     + "也可以直接在打印预览里把份数设为 " + printCopies
                     + "（那样是整包重复，不按部位分组）。",
@@ -2824,7 +2846,7 @@ public final class MainActivity extends Activity {
                     scan(true);
                 } else {
                     setTab(TAB_UNPRINTED);
-                    if (mergeSelection(papers.size())) startMerged(papers);
+                    if (mergeSelection(papers)) startMerged(papers);
                     else startSequential(papers);
                 }
             });

@@ -172,17 +172,22 @@ final class PrintJobs {
     static Job prepare(Context c, List<Paper> papers, PrintPack pack, boolean system, int copies,
                        PdfMerger.Progress progress) throws Exception {
         // 打印包已经是知微按份数排好的成品，原样出纸，不再重复放大。
-        int copyCount = pack != null ? 1 : Math.max(1, Math.min(copies, PdfMerger.MAX_COPIES));
-        Job job = new Job(system, copyCount);
+        int requested = pack != null ? 1 : Math.max(1, Math.min(copies, PdfMerger.MAX_COPIES));
+        // 看板件配送单固定 1 份；多选排序单与配送单时任务记录排序单的份数。
+        int effective = 1;
+        for (Paper p : papers) effective = Math.max(effective, p.copiesFor(requested));
+        Job job = new Job(system, effective);
         if (!dir(c).isDirectory() && !dir(c).mkdirs()) throw new IOException("无法建立任务目录");
         File out = job.file(c);
         try {
             List<File> inputs = new ArrayList<>();
+            List<Integer> perInput = new ArrayList<>();
             HashSet<String> seen = new HashSet<>();
             for (Paper p : papers) {
                 if (!seen.add(p.name)) throw new IOException("存在同名纸单，请先核对目录");
                 job.items.add(new Item(p));
                 inputs.add(p.file);
+                perInput.add(pack != null ? 1 : p.copiesFor(requested));
             }
             int expected;
             boolean repaired = false;
@@ -193,7 +198,7 @@ final class PrintJobs {
                 if (!matches(pack.file, pack.mtime, pack.size)) throw new IOException("打印包已变化");
                 java.nio.file.Files.copy(pack.file.toPath(), out.toPath());
                 expected = pack.pages;
-            } else if (inputs.size() == 1 && copyCount == 1) {
+            } else if (inputs.size() == 1 && perInput.get(0) == 1) {
                 byte[] raw = java.nio.file.Files.readAllBytes(inputs.get(0).toPath());
                 byte[] fixed = PdfMerger.repairDelivery(raw, papers.get(0).name);
                 if (fixed != raw) {
@@ -204,7 +209,7 @@ final class PrintJobs {
                 }
                 expected = 0;
             } else {
-                expected = PdfMerger.merge(inputs, out, copyCount, progress).pages;
+                expected = PdfMerger.merge(inputs, perInput, out, progress).pages;
             }
             try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(out, ParcelFileDescriptor.MODE_READ_ONLY);
                  PdfRenderer pdf = new PdfRenderer(fd)) {
@@ -214,7 +219,7 @@ final class PrintJobs {
                 throw new IOException("PDF 与清单页数不符");
             }
             job.hash = digest(out);
-            if (pack == null && inputs.size() == 1 && copyCount == 1 && !repaired
+            if (pack == null && inputs.size() == 1 && perInput.get(0) == 1 && !repaired
                     && !job.hash.equals(job.items.get(0).hash)) {
                 throw new IOException("纸单在复制时变化");
             }
