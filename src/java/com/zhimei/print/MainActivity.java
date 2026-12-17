@@ -2134,19 +2134,30 @@ public final class MainActivity extends Activity {
         return true;
     }
 
-    /** 找一个正好覆盖当前全部未打印纸单、且没有旧版的打印包。 */
+    /**
+     * 找一个覆盖当前全部未打印排序单、且没有旧版的打印包。
+     *
+     * <p>看板件配送单合进过一次包后，知微不会让它再跟着新包反复出现；滞留未打印的
+     * 配送单仍留在列表里单独处理，不该阻止「全部打印」直接使用最新打印包。</p>
+     */
     private PrintPack coveringPack() {
         if (snapshot == null || snapshot.unprinted.isEmpty() || snapshot.packs.isEmpty()) {
             return null;
         }
         for (PrintPack pack : snapshot.packs) {
-            if (!pack.manifest || pack.printed || pack.stale || pack.printedCount > 0
-                    || pack.count() != snapshot.unprinted.size()) continue;
+            if (!pack.manifest || pack.printed || pack.stale || pack.printedCount > 0) continue;
             Set<String> names = new HashSet<>();
             for (PrintPack.Item item : pack.items) names.add(item.name);
             if (names.size() != pack.count()) continue;
-            for (Paper paper : snapshot.unprinted) names.remove(paper.name);
-            if (names.isEmpty()) return pack;
+            boolean covers = true;
+            for (Paper paper : snapshot.unprinted) {
+                if (paper.isDelivery()) continue;
+                if (!names.remove(paper.name)) {
+                    covers = false;
+                    break;
+                }
+            }
+            if (covers) return pack;
         }
         return null;
     }
