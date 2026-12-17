@@ -3312,7 +3312,7 @@ public final class MainActivity extends Activity {
         io.execute(() -> {
             final PaperPreview.Result result;
             try {
-                result = PaperPreview.render(paper.file, width);
+                result = PaperPreview.render(paper.file, getCacheDir(), width);
             } catch (Exception ignored) {
                 main.post(() -> {
                     if (sheet.dialog.isShowing()) {
