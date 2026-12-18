@@ -11,6 +11,7 @@ import android.widget.TextView;
 import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
@@ -298,11 +299,16 @@ final class CompleteHome extends LinearLayout {
         metricLabels[2].setText("最近打印");
         metricTiles[2].setContentDescription("最近打印时间 " + latestLabel);
 
-        int shown = printed == null ? 0 : Math.min(RECENT_LIMIT, printed.size());
+        // 最近打印按核实/打印时间倒序，与已打印列表的「出单顺序」互不影响。
+        List<Paper> recent = printed == null ? new ArrayList<>() : new ArrayList<>(printed);
+        recent.sort((left, right) -> Long.compare(
+                right.printedAt > 0 ? right.printedAt : right.mtime,
+                left.printedAt > 0 ? left.printedAt : left.mtime));
+        int shown = Math.min(RECENT_LIMIT, recent.size());
         for (int i = 0; i < RECENT_LIMIT; i++) {
             DocumentRow row = recentRows[i];
             if (i < shown) {
-                Paper paper = printed.get(i);
+                Paper paper = recent.get(i);
                 row.bind(paper, false, null);
                 row.group(i == 0, i == shown - 1);
                 row.setVisibility(VISIBLE);

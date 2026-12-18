@@ -3609,7 +3609,7 @@ public final class MainActivity extends Activity {
                     row.bindCleanup(paper, selectable, cleanupPapers.contains(paper.name));
                 } else {
                     row.bind(paper, tab == TAB_UNPRINTED && !recent(),
-                            selectionOrder.get(paper.name));
+                            selectionOrder.get(paper.name), tab == TAB_PRINTED);
                 }
             } else {
                 PrintPack pack = (PrintPack) item;

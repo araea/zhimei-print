@@ -62,6 +62,10 @@ final class Paper {
     final long created;
     final long mtime;
     final long size;
+    /** 排序缓存：出单时间、同日分组与合并分组键，扫描排序时不重复拼接。 */
+    final long sortTime;
+    final long sortDay;
+    final String sortGroup;
 
     boolean printed;
     String source = "";
@@ -102,6 +106,9 @@ final class Paper {
         this.created = created;
         this.mtime = attributes.lastModifiedTime().toMillis();
         this.size = attributes.size();
+        this.sortTime = created > 0 ? created * 1000L : this.mtime;
+        this.sortDay = Math.floorDiv(this.sortTime + BEIJING.getOffset(this.sortTime), 86400_000L);
+        this.sortGroup = kind + '\n' + supplier + '\n' + part;
     }
 
     private Paper(Paper source) {
@@ -122,6 +129,9 @@ final class Paper {
         this.created = source.created;
         this.mtime = source.mtime;
         this.size = source.size;
+        this.sortTime = source.sortTime;
+        this.sortDay = source.sortDay;
+        this.sortGroup = source.sortGroup;
     }
 
     /** 复用扫描时已解析的文件名与索引字段，打印状态等可变字段保持全新。 */
@@ -400,7 +410,18 @@ final class Paper {
     }
 
     long sortTime() {
-        return created > 0 ? created * 1000L : mtime;
+        return sortTime;
+    }
+
+    /** 同方向内的固定观察顺序：左前、右前、左后、右后，其余按原文。 */
+    int directionRank() {
+        switch (direction) {
+            case "左前": return 0;
+            case "右前": return 1;
+            case "左后": return 2;
+            case "右后": return 3;
+            default: return 4;
+        }
     }
 
     String fullTimeLabel() {

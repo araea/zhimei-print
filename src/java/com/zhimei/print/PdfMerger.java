@@ -1055,19 +1055,25 @@ final class PdfMerger {
         }
 
         private int findStartXref() {
-            int from = bytes.length - 1;
-            while (from > 0) {
-                int index = indexOf(bytes, "startxref", 0, from + 9);
+            // 增量更新会在文件末尾继续追加 xref 与新的 startxref；必须从最后往前找，
+            // 否则会停在旧版本，把同一对象号被覆盖前的页内容（例如上一版的方向）搬进合并结果。
+            int before = bytes.length;
+            while (before > 0) {
+                int index = lastIndexOf(bytes, "startxref", before);
                 if (index < 0) {
                     return -1;
                 }
                 Cursor cursor = new Cursor(bytes, index + 9);
                 try {
                     cursor.skip();
-                    return (int) cursor.readLong();
+                    long offset = cursor.readLong();
+                    if (offset > 0 && offset < bytes.length) {
+                        return (int) offset;
+                    }
                 } catch (Exception ignored) {
-                    from = index - 1;
+                    // 跳过损坏的尾部段落，继续找上一个 startxref。
                 }
+                before = index;
             }
             return -1;
         }
@@ -1081,6 +1087,7 @@ final class PdfMerger {
             if (cursor.startsWith("xref")) {
                 cursor.pos += 4;
                 cursor.skip();
+                List<Integer> freeCandidates = new ArrayList<>();
                 while (!cursor.startsWith("trailer")) {
                     long start = cursor.readLong();
                     long count = cursor.readLong();
@@ -1095,13 +1102,15 @@ final class PdfMerger {
                         cursor.skip();
                         char type = (char) cursor.readByte();
                         int num = (int) (start + i);
-                        // 空条目可能只是混合 xref 的占位；不要挡住 xref 流里的
-                        // 压缩对象条目，也不要记住真正的 free 对象。
                         if (type == 'n' && entryOffset > 0) {
                             if (!xrefEntries.containsKey(num)) {
                                 xrefEntries.put(num, new XrefEntry(1,
                                         entryOffset, gen, 0, 0));
                             }
+                        } else if (type == 'f') {
+                            // 混合 xref 表可能把压缩对象留成 free 占位；先记下，
+                            // 等同段的 XRefStm 补齐后再决定是否真的删除。
+                            freeCandidates.add(num);
                         }
                     }
                     cursor.skip();
@@ -1116,6 +1125,12 @@ final class PdfMerger {
                 Obj xrefStm = tableTrailer.get("XRefStm");
                 if (xrefStm instanceof PNumber) {
                     readXrefAt(((PNumber) xrefStm).asLong(), visited, depth + 1);
+                }
+                // free 条目只压住更早版本的对象；新版本里被删掉的对象不能被 Prev 复活。
+                for (int num : freeCandidates) {
+                    if (!xrefEntries.containsKey(num)) {
+                        xrefEntries.put(num, new XrefEntry(0, 0, 0, 0, 0));
+                    }
                 }
                 Obj prev = tableTrailer.get("Prev");
                 if (prev instanceof PNumber) {
@@ -1221,6 +1236,8 @@ final class PdfMerger {
                     } else if (type == 2) {
                         xrefEntries.put(num, new XrefEntry(2, 0, 0,
                                 (int) field1, (int) field2));
+                    } else if (type == 0) {
+                        xrefEntries.put(num, new XrefEntry(0, 0, 0, 0, 0));
                     }
                 }
             }
@@ -2116,7 +2133,12 @@ final class PdfMerger {
     }
 
     private static int lastIndexOf(byte[] data, String text) {
-        int limit = data.length - text.length();
+        return lastIndexOf(data, text, data.length);
+    }
+
+    /** 在 [0, before) 范围内从后往前找，用于跳过损坏的尾部段落继续找上一个标记。 */
+    private static int lastIndexOf(byte[] data, String text, int before) {
+        int limit = Math.min(data.length, Math.max(0, before)) - text.length();
         outer:
         for (int i = limit; i >= 0; i--) {
             for (int j = 0; j < text.length(); j++) {

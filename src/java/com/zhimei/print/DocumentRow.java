@@ -158,26 +158,31 @@ final class DocumentRow extends LinearLayout {
     }
 
     void bind(Paper item, boolean selectable, Integer order) {
-        bindPaper(item, selectable);
+        bind(item, selectable, order, false);
+    }
+
+    /** `showOrderTime` 用于已打印列表：排序按出单时间，行尾也显示同一个时间方便核对。 */
+    void bind(Paper item, boolean selectable, Integer order, boolean showOrderTime) {
+        bindPaper(item, selectable, showOrderTime);
         checkMode = false;
         setOrder(selectable ? order : null);
     }
 
     /** 清理多选：用勾选标记而不是打印序号，避免和未打印页的打印顺序混淆。 */
     void bindCleanup(Paper item, boolean selectable, boolean checked) {
-        bindPaper(item, selectable);
+        bindPaper(item, selectable, false);
         checkMode = true;
         more.setVisibility(selectable ? GONE : VISIBLE);
         setCheck(selectable && checked);
     }
 
-    private void bindPaper(Paper item, boolean selectable) {
+    private void bindPaper(Paper item, boolean selectable, boolean showOrderTime) {
         paper = item;
         pack = null;
         more.setVisibility(VISIBLE);
         this.selectable = selectable;
         title.setText(item.title());
-        time.setText(item.printedAt > 0 ? item.printedLabel() : item.timeLabel());
+        time.setText(!showOrderTime && item.printedAt > 0 ? item.printedLabel() : item.timeLabel());
         time.setTextColor(item.printed ? ui.success : ui.onSurfaceVariant);
         codes(item.board, item.outbound);
         String tag = item.direction.isEmpty() ? item.label
