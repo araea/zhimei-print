@@ -212,11 +212,22 @@ final class DocumentRow extends LinearLayout {
                 : (!showOrderTime && item.printedAt > 0 ? item.printedLabel() : item.timeLabel()));
         time.setTextColor(item.printed ? ui.success : ui.onSurfaceVariant);
         codes(item.board, item.outbound);
-        String tag = item.direction.isEmpty() ? item.label
+        boolean updated = !item.printed && item.updatedAfterPrint;
+        String tag = updated ? "已更新"
+                : item.direction.isEmpty() ? item.label
                 : item.seq > 0 ? item.direction : item.label + " · " + item.direction;
-        setBadge(tag, item.isDelivery() ? ui.tertiaryContainer : ui.secondaryContainer,
-                item.isDelivery() ? ui.onTertiaryContainer : ui.onSecondaryContainer);
-        detail(compact ? "" : item.summaryLine());
+        if (updated) {
+            setBadge(tag, ui.warningContainer, ui.onWarningContainer);
+        } else {
+            setBadge(tag, item.isDelivery() ? ui.tertiaryContainer : ui.secondaryContainer,
+                    item.isDelivery() ? ui.onTertiaryContainer : ui.onSecondaryContainer);
+        }
+        String summaryText = compact ? "" : item.summaryLine();
+        if (updated) {
+            summaryText = summaryText.isEmpty() ? "文件已重新生成，请核对后重打"
+                    : "文件已更新 · " + summaryText;
+        }
+        detail(summaryText);
         description = item.spoken();
         more.setContentDescription(item.shortTitle() + "，纸单详情与操作");
     }

@@ -31,8 +31,78 @@ final class PaperStore {
     static final String DIR_NAME = "知微纸单";
     static final String STATE_NAME = ".zhimei-print-state.json";
     private static final Object LOCK = new Object();
+    private static final Object STATE_CACHE_LOCK = new Object();
     private static final long KEEP_UNKNOWN_MS = 120L * 86400_000L;
     private static final Map<String, CachedPaper> PROTOTYPES = new HashMap<>();
+    private static String cachedStatePath;
+    private static long cachedStateMtime;
+    private static long cachedStateSize;
+    private static Object cachedStateKey;
+    private static StateView cachedState;
+
+    /** 共享状态只读视图：未变化时复用解析树，避免每次扫描重新解析上百条 JSON。 */
+    private static final class StateView {
+        final JSONObject root;
+        final JSONObject files;
+        final JSONObject packs;
+        final Map<String, JSONObject> fileEntries;
+
+        StateView(JSONObject root) {
+            this.root = root;
+            this.files = root.optJSONObject("files");
+            this.packs = root.optJSONObject("packs");
+            this.fileEntries = entriesOf(files);
+        }
+    }
+
+    private static Map<String, JSONObject> entriesOf(JSONObject object) {
+        Map<String, JSONObject> out = new HashMap<>();
+        if (object == null) return out;
+        Iterator<String> keys = object.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            JSONObject entry = object.optJSONObject(key);
+            if (entry != null) out.put(key, entry);
+        }
+        return out;
+    }
+
+    /** 扫描期间只记录差异，扫描结束若有变化再载入可写状态一次落盘。 */
+    private static final class ScanChanges {
+        final Map<String, EntryPatch> patches = new HashMap<>();
+        final Set<String> removeFiles = new HashSet<>();
+        final Set<String> removePacks = new HashSet<>();
+
+        EntryPatch patch(String name) {
+            EntryPatch patch = patches.get(name);
+            if (patch == null) {
+                patch = new EntryPatch();
+                patches.put(name, patch);
+            }
+            return patch;
+        }
+
+        boolean dirty() {
+            return !patches.isEmpty() || !removeFiles.isEmpty() || !removePacks.isEmpty();
+        }
+    }
+
+    private static final class EntryPatch {
+        Long mtime;
+        Long size;
+        String sha256;
+
+        void apply(JSONObject entry, long now) {
+            try {
+                if (mtime != null) entry.put("mtime", mtime);
+                if (size != null) entry.put("size", size);
+                if (sha256 != null) entry.put(PrintVersion.SHA256, sha256);
+                entry.put("last_seen", now);
+            } catch (Exception ignored) {
+                // 固定字段，不会失败。
+            }
+        }
+    }
 
     private static final class CachedPaper {
         final long mtime;
@@ -76,18 +146,14 @@ final class PaperStore {
                 throw new IllegalStateException("无法创建 " + root.getAbsolutePath()
                         + "，请授予「所有文件访问」或在文件管理器里先建好目录");
             }
-            JSONObject state = load(root);
+            StateView view = stateForScan(root);
             PaperIndex index = PaperIndex.read(root);
-            JSONObject files = state.optJSONObject("files");
-            if (files == null) {
-                files = new JSONObject();
-                state.put("files", files);
-            }
+            JSONObject files = view.files;
             long now = System.currentTimeMillis();
             List<Paper> all = new ArrayList<>();
             Map<String, Paper> byName = new HashMap<>();
             Map<String, CachedPaper> nextCache = new HashMap<>();
-            boolean dirty = false;
+            ScanChanges changes = new ScanChanges();
             File[] children = root.listFiles();
             if (children == null) throw new IllegalStateException("无法列出纸单目录");
             for (File child : children) {
@@ -109,7 +175,8 @@ final class PaperStore {
                         }
                         Paper paper = paperFor(file, child.getName(), index, nextCache);
                         if (paper == null) continue;
-                        readState(paper, files.optJSONObject(paper.name));
+                        JSONObject entry = view.fileEntries.get(paper.name);
+                        readState(paper, entry, changes);
                         all.add(paper);
                         if (byName.put(paper.name, paper) != null) {
                             throw new IllegalStateException("存在同名纸单，无法区分：" + paper.name);
@@ -118,7 +185,8 @@ final class PaperStore {
                 } else if (pdfName(child)) {
                     Paper paper = paperFor(child, "根目录", index, nextCache);
                     if (paper == null) continue;
-                    readState(paper, files.optJSONObject(paper.name));
+                    JSONObject entry = view.fileEntries.get(paper.name);
+                    readState(paper, entry, changes);
                     all.add(paper);
                     if (byName.put(paper.name, paper) != null) {
                         throw new IllegalStateException("存在同名纸单，无法区分：" + paper.name);
@@ -127,7 +195,7 @@ final class PaperStore {
             }
             PROTOTYPES.clear();
             if (nextCache.size() <= 4096) PROTOTYPES.putAll(nextCache);
-            List<PrintPack> packs = scanPacks(root, index, files, byName, state);
+            List<PrintPack> packs = scanPacks(root, index, files, byName, view.root);
             List<Paper> unprinted = new ArrayList<>();
             List<Paper> printed = new ArrayList<>();
             for (Paper paper : all) {
@@ -137,8 +205,8 @@ final class PaperStore {
                     unprinted.add(paper);
                 }
             }
-            dirty |= prune(files, byName.keySet(), now);
-            dirty |= prunePacks(state, packs, now);
+            collectPrune(files, byName.keySet(), now, changes.removeFiles);
+            collectPackPrune(view.packs, packs, now, changes.removePacks);
             // 按真实出单时间排；旧文件没有索引时才退回 mtime。打印顺序与现场序号一致。
             // 同一条出单时间里的左右件按品种归拢并固定左前/右前等观察顺序。
             unprinted.sort(Comparator
@@ -154,8 +222,8 @@ final class PaperStore {
                 }
                 return Long.compare(right.created, left.created);
             });
-            if (dirty) {
-                save(root, state);
+            if (changes.dirty()) {
+                flushScanChanges(root, changes, byName.keySet(), packs, now);
             }
             return new Snapshot(unprinted, printed, packs, index);
         }
@@ -193,8 +261,40 @@ final class PaperStore {
         return prototype.copyForScan();
     }
 
-    private static void readState(Paper paper, JSONObject entry) {
-        if (!current(entry, paper.mtime, paper.size)) return;
+    private static void readState(Paper paper, JSONObject entry, ScanChanges changes) {
+        if (entry == null) return;
+        boolean sameMetadata = PrintVersion.sameMetadata(
+                entry.optLong("mtime", -1), entry.optLong("size", -1),
+                paper.mtime, paper.size);
+        if (sameMetadata) {
+            applyPrintedState(paper, entry);
+            // 旧状态没有内容指纹：首次扫描补录一次，以后再遇到时间被重写也能认回。
+            if (paper.printed && PrintVersion.savedHash(entry).isEmpty()) {
+                String hash = digestIfUnchanged(paper);
+                if (hash != null) changes.patch(paper.name).sha256 = hash;
+            }
+            return;
+        }
+        if (!PrintVersion.wasPrinted(entry)) return;
+        paper.previousPrintedAt = entry.optLong("printed_at", 0);
+        paper.updatedAfterPrint = true;
+        String saved = PrintVersion.savedHash(entry);
+        if (!saved.isEmpty()) {
+            String actual = digestIfUnchanged(paper);
+            if (PrintVersion.sameContent(saved, actual)) {
+                // 文件内容没变，只是时间/大小元数据变了：认回已打印状态并同步状态版本。
+                applyPrintedState(paper, entry);
+                paper.contentVerified = true;
+                paper.updatedAfterPrint = false;
+                paper.previousPrintedAt = 0;
+                EntryPatch patch = changes.patch(paper.name);
+                patch.mtime = paper.mtime;
+                patch.size = paper.size;
+            }
+        }
+    }
+
+    private static void applyPrintedState(Paper paper, JSONObject entry) {
         paper.manualUnprinted = entry.optBoolean("manual_unprinted", false);
         paper.printedAt = paper.manualUnprinted ? 0 : entry.optLong("printed_at", 0);
         paper.printed = paper.printedAt > 0;
@@ -208,6 +308,29 @@ final class PaperStore {
             paper.receipt = "旧版华为历史记录，未核实实际页数";
         }
         paper.pinnedUntil = entry.optLong("pinned_until", 0);
+    }
+
+    /** 读取期间文件若被原子替换（时间或大小变化），这次摘要不用于写回。 */
+    private static String digestIfUnchanged(Paper paper) {
+        String hash = digestQuietly(paper.file);
+        if (hash == null) return null;
+        try {
+            BasicFileAttributes attributes = Files.readAttributes(
+                    paper.file.toPath(), BasicFileAttributes.class);
+            if (attributes.lastModifiedTime().toMillis() != paper.mtime
+                    || attributes.size() != paper.size) return null;
+        } catch (Exception ignored) {
+            return null;
+        }
+        return hash;
+    }
+
+    private static String digestQuietly(File file) {
+        try {
+            return PrintDigest.sha256(file);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     /** 扫描打印包目录。包文件本身与索引清单缺失时仍展示，只是不能自动回写成员。 */
@@ -244,8 +367,13 @@ final class PaperStore {
                 if (!PrintJobs.matches(p.file, p.mtime, p.size)) {
                     throw new IllegalStateException("纸单已变化，请重新扫描");
                 }
+                String hash = PrintDigest.sha256(p.file);
+                if (!PrintJobs.matches(p.file, p.mtime, p.size)) {
+                    throw new IllegalStateException("纸单已变化，请重新扫描");
+                }
                 // 人工改动清除旧任务所有权，晚到的旧任务不得撤销这次选择。
                 JSONObject entry = entryFor(p, now);
+                entry.put(PrintVersion.SHA256, hash);
                 entry.put("printed_at", printed ? now : 0);
                 entry.put("manual_unprinted", !printed);
                 entry.put("source", source);
@@ -265,6 +393,7 @@ final class PaperStore {
                 item.check();
                 JSONObject entry = files.optJSONObject(item.name);
                 if (!current(entry, item.mtime, item.size)) entry = entryFor(item, now);
+                if (!item.hash.isEmpty()) entry.put(PrintVersion.SHA256, item.hash);
                 pin(entry, job, previous, now);
                 files.put(item.name, entry);
             }
@@ -305,9 +434,15 @@ final class PaperStore {
             boolean dirty = false;
             for (PrintJobs.Item item : job.items) {
                 JSONObject entry = files.optJSONObject(item.name);
-                if (!current(entry, item.mtime, item.size)
-                        || !job.name.equals(entry.optString("attempt"))) continue;
-                boolean valid = confirmed && item.current();
+                if (entry == null || !job.name.equals(entry.optString("attempt"))) continue;
+                long[] current = confirmed ? item.currentContent() : null;
+                boolean valid = current != null;
+                if (valid) {
+                    // 确认时按内容认版本：扫描后即使文件时间又被重写，内容一致仍算这一版。
+                    entry.put("mtime", current[0]);
+                    entry.put("size", current[1]);
+                    entry.put(PrintVersion.SHA256, item.hash);
+                }
                 release(entry, job, valid, now, printer);
                 dirty = true;
                 if (valid) marked++;
@@ -339,6 +474,7 @@ final class PaperStore {
             entry.put("printer", printer);
             entry.put("route", job.system ? "system" : "huawei");
             entry.put("last_seen", now);
+            entry.remove("deleted_at");
         }
     }
 
@@ -491,9 +627,8 @@ final class PaperStore {
     }
 
     private static boolean current(JSONObject entry, long mtime, long size) {
-        return entry != null
-                && entry.optLong("mtime", -1) == mtime
-                && entry.optLong("size", -1) == size;
+        return entry != null && PrintVersion.sameMetadata(
+                entry.optLong("mtime", -1), entry.optLong("size", -1), mtime, size);
     }
 
     private static JSONObject entryFor(Paper paper, long now) {
@@ -523,74 +658,116 @@ final class PaperStore {
         return entry;
     }
 
-    private static boolean prune(JSONObject files, Set<String> seen, long now) {
+    /** 扫描只收集缺失且超过保留期的条目，不直接改动缓存里的只读解析树。 */
+    private static void collectPrune(JSONObject files, Set<String> seen, long now,
+                                     Set<String> remove) {
         Iterator<String> keys = files.keys();
-        List<String> remove = new ArrayList<>();
         while (keys.hasNext()) {
             String key = keys.next();
-            if (seen.contains(key)) {
-                JSONObject entry = files.optJSONObject(key);
-                if (entry != null) {
-                    try {
-                        entry.put("last_seen", now);
-                    } catch (Exception ignored) {
-                        // 固定键，不会失败。
-                    }
-                }
-                continue;
-            }
+            if (seen.contains(key)) continue;
             JSONObject entry = files.optJSONObject(key);
             long lastSeen = entry == null ? 0 : entry.optLong("last_seen", 0);
             if (lastSeen > 0 && now - lastSeen > KEEP_UNKNOWN_MS) {
                 remove.add(key);
             }
         }
-        for (String key : remove) {
-            files.remove(key);
-        }
-        return !remove.isEmpty();
     }
 
     /** 包状态只服务于 pin 与清理核对；包文件不在目录里且很久没见时收回。 */
-    private static boolean prunePacks(JSONObject state, List<PrintPack> packs, long now) {
-        JSONObject stored = state.optJSONObject("packs");
-        if (stored == null) {
-            return false;
-        }
+    private static void collectPackPrune(JSONObject stored, List<PrintPack> packs, long now,
+                                         Set<String> remove) {
+        if (stored == null) return;
         Set<String> alive = new HashSet<>();
-        for (PrintPack pack : packs) {
-            alive.add(pack.name);
-            JSONObject entry = stored.optJSONObject(pack.name);
-            if (entry != null) {
-                try {
-                    entry.put("last_seen", now);
-                } catch (Exception ignored) {
-                    // 固定键，不会失败。
-                }
-            }
-        }
+        for (PrintPack pack : packs) alive.add(pack.name);
         Iterator<String> keys = stored.keys();
-        List<String> remove = new ArrayList<>();
         while (keys.hasNext()) {
             String key = keys.next();
-            if (alive.contains(key)) {
-                continue;
-            }
+            if (alive.contains(key)) continue;
             JSONObject entry = stored.optJSONObject(key);
             long lastSeen = entry == null ? 0 : entry.optLong("last_seen", 0);
             if (lastSeen > 0 && now - lastSeen > KEEP_UNKNOWN_MS) {
                 remove.add(key);
             }
         }
-        for (String key : remove) {
-            stored.remove(key);
+    }
+
+    /**
+     * 只有扫描发现状态需要更新（补录内容指纹、认回同内容版本或回收过期条目）时
+     * 才重新载入可写状态并落盘；平时扫描只读缓存，不重写状态文件。
+     */
+    private static void flushScanChanges(File root, ScanChanges changes, Set<String> seenFiles,
+                                         List<PrintPack> packs, long now) throws Exception {
+        JSONObject state = load(root);
+        JSONObject files = ensureFiles(state);
+        JSONObject storedPacks = ensurePacks(state);
+        for (Map.Entry<String, EntryPatch> item : changes.patches.entrySet()) {
+            JSONObject entry = files.optJSONObject(item.getKey());
+            if (entry != null) item.getValue().apply(entry, now);
         }
-        return !remove.isEmpty();
+        for (String name : changes.removeFiles) files.remove(name);
+        for (String name : changes.removePacks) storedPacks.remove(name);
+        touchSeen(files, seenFiles, now);
+        Set<String> seenPacks = new HashSet<>();
+        for (PrintPack pack : packs) seenPacks.add(pack.name);
+        touchSeen(storedPacks, seenPacks, now);
+        save(root, state);
+    }
+
+    private static void touchSeen(JSONObject entries, Set<String> seen, long now) {
+        for (String name : seen) {
+            JSONObject entry = entries.optJSONObject(name);
+            if (entry == null) continue;
+            try {
+                entry.put("last_seen", now);
+            } catch (Exception ignored) {
+                // 固定键，不会失败。
+            }
+        }
+    }
+
+    /** 读取状态只读视图：文件未变化时命中缓存，省去每次扫描重新解析整份 JSON。 */
+    private static StateView stateForScan(File root) throws Exception {
+        File file = new File(root, STATE_NAME);
+        if (!file.isFile()) return new StateView(empty());
+        long mtime = file.lastModified();
+        long size = file.length();
+        Object key = null;
+        try {
+            BasicFileAttributes attributes = Files.readAttributes(file.toPath(),
+                    BasicFileAttributes.class);
+            mtime = attributes.lastModifiedTime().toMillis();
+            size = attributes.size();
+            key = attributes.fileKey();
+        } catch (Exception ignored) {
+            // 退回 File 属性；仍按文件内容读取。
+        }
+        String path = file.getAbsolutePath();
+        synchronized (STATE_CACHE_LOCK) {
+            if (cachedState != null && path.equals(cachedStatePath)
+                    && mtime == cachedStateMtime && size == cachedStateSize
+                    && java.util.Objects.equals(key, cachedStateKey)) {
+                return cachedState;
+            }
+        }
+        JSONObject parsed = parseState(file);
+        StateView view = new StateView(parsed);
+        synchronized (STATE_CACHE_LOCK) {
+            cachedStatePath = path;
+            cachedStateMtime = mtime;
+            cachedStateSize = size;
+            cachedStateKey = key;
+            cachedState = view;
+        }
+        return view;
     }
 
     private static JSONObject load(File root) throws Exception {
         File file = new File(root, STATE_NAME);
         if (!file.exists()) return empty();
+        return parseState(file);
+    }
+
+    private static JSONObject parseState(File file) throws Exception {
         JSONObject state = new JSONObject(new String(java.nio.file.Files.readAllBytes(file.toPath()),
                 StandardCharsets.UTF_8));
         if (state.optInt("version") != 1 || state.optJSONObject("files") == null
@@ -630,6 +807,10 @@ final class PaperStore {
         // FUSE 会按挂载策略映射，失败也不影响 App 自己继续用。
         //noinspection ResultOfMethodCallIgnored
         target.setReadable(true, false);
+        synchronized (STATE_CACHE_LOCK) {
+            cachedState = null;
+            cachedStatePath = null;
+        }
     }
 
     private static boolean pdfName(File file) {
@@ -648,11 +829,18 @@ final class PaperStore {
         final int indexPackCount;
         final int keepDays;
         final boolean keepDaysKnown;
+        /** 本轮扫描凭内容指纹认回的已打印记录数（文件时间被重写但内容一致）。 */
+        final int reconciled;
 
         Snapshot(List<Paper> unprinted, List<Paper> printed, List<PrintPack> packs, PaperIndex index) {
             this.unprinted = unprinted;
             this.printed = printed;
             this.packs = packs;
+            int reconciledCount = 0;
+            for (Paper paper : printed) {
+                if (paper.contentVerified) reconciledCount++;
+            }
+            this.reconciled = reconciledCount;
             this.indexError = index.error;
             this.indexUpdatedAt = index.updatedAt;
             this.indexCount = index.size();

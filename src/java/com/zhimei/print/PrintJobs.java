@@ -9,11 +9,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -75,6 +73,26 @@ final class PrintJobs {
         boolean current() throws Exception {
             File f = file();
             return matches(f, mtime, size) && hash.equals(digest(f)) && matches(f, mtime, size);
+        }
+
+        /**
+         * 确认出纸时按内容核对：文件只要内容摘要与任务快照一致就算同一版，
+         * 即使扫描后又发生时间戳重写。返回当前文件的时间与大小供状态同步。
+         * 文件消失、内容变化或读取期间又在变化时返回 null。
+         */
+        long[] currentContent() {
+            File f = file();
+            if (!f.isFile()) return null;
+            long beforeTime = f.lastModified();
+            long beforeSize = f.length();
+            if (beforeTime <= 0 || beforeSize <= 0) return null;
+            try {
+                if (!hash.equals(PrintDigest.sha256(f))) return null;
+            } catch (IOException ignored) {
+                return null;
+            }
+            return matches(f, beforeTime, beforeSize)
+                    ? new long[]{beforeTime, beforeSize} : null;
         }
     }
 
@@ -159,13 +177,7 @@ final class PrintJobs {
     }
 
     static String digest(File f) throws Exception {
-        MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        try (FileInputStream in = new FileInputStream(f)) {
-            byte[] buffer = new byte[32768];
-            int n;
-            while ((n = in.read(buffer)) != -1) digest.update(buffer, 0, n);
-        }
-        return android.util.Base64.encodeToString(digest.digest(), android.util.Base64.NO_WRAP);
+        return PrintDigest.sha256(f);
     }
 
     // 准备阶段失败只留下可清理的临时文件，禁止发送残缺文档。

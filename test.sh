@@ -10,5 +10,9 @@ javac --release 17 -encoding UTF-8 -d "$OUT" \
     src/java/com/zhimei/print/ShiftCalendar.java \
     src/java/com/zhimei/print/Paper.java \
     src/java/com/zhimei/print/PrintedFeed.java \
-    test/java/com/zhimei/print/ShiftAndFeedTest.java
+    src/java/com/zhimei/print/PrintDigest.java \
+    src/java/com/zhimei/print/PrintVersion.java \
+    test/java/com/zhimei/print/ShiftAndFeedTest.java \
+    test/java/com/zhimei/print/PrintIdentityTest.java
 java -cp "$OUT" com.zhimei.print.ShiftAndFeedTest
+java -cp "$OUT" com.zhimei.print.PrintIdentityTest

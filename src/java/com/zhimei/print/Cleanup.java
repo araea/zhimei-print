@@ -38,7 +38,7 @@ final class Cleanup {
             return false;
         }
         for (PrintPack.Item item : pack.items) {
-            if (protectedPapers.contains(item.name)) return false;
+            if (protectedPapers.contains(item.name) || item.pinned) return false;
         }
         return true;
     }

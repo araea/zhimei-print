@@ -284,6 +284,8 @@ final class PrintPack {
         boolean stale;
         /** 共享状态里这一版已被核对出纸；旧版快照成员也用这个判断能否清理。 */
         boolean statePrinted;
+        /** 共享状态正被待核对任务占用，清理与重打保护用，不影响已打印事实。 */
+        boolean pinned;
         long printedAt;
 
         Item(JSONObject entry, String name) {
@@ -308,10 +310,10 @@ final class PrintPack {
             boolean sameState = mark != null
                     && mark.optLong("mtime", -1) == mtime
                     && mark.optLong("size", -1) == size;
+            pinned = mark != null && mark.optLong("pinned_until", 0) > System.currentTimeMillis();
             statePrinted = sameState
                     && !mark.optBoolean("manual_unprinted", false)
-                    && mark.optLong("printed_at", 0) > 0
-                    && mark.optLong("pinned_until", 0) <= System.currentTimeMillis();
+                    && mark.optLong("printed_at", 0) > 0;
             printedAt = statePrinted ? mark.optLong("printed_at", 0) : 0;
             if (paper != null) {
                 boolean same = paper.sameVersion(mtime, size) && paper.path.equals(path);

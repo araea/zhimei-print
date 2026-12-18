@@ -828,6 +828,9 @@ public final class MainActivity extends Activity {
                     snapshot = finalNext;
                     scannedAt = System.currentTimeMillis();
                     pruneSelection();
+                    if (finalNext.reconciled > 0) {
+                        toast("已按内容保留 " + finalNext.reconciled + " 份已打印记录");
+                    }
                 } else {
                     snapshot = null;
                     selected.clear();
@@ -3072,8 +3075,13 @@ public final class MainActivity extends Activity {
             }
             addSettingCard(body, R.drawable.ic_index, "纸单索引", indexValue,
                     "供应商 · 部位 · 第几序 · 看板 · 出库单 · 出单时间", null, null);
+            addSettingCard(body, R.drawable.ic_check, "版本校验", "内容指纹 + 修改时间与大小",
+                    "内容一致但时间被重写时自动保持已打印；内容变化才回到未打印并标出“已更新”。",
+                    null, null);
         } else {
             addSettingCard(body, R.drawable.ic_index, "纸单索引", "等待扫描完成", null, null, null);
+            addSettingCard(body, R.drawable.ic_check, "版本校验", "内容指纹 + 修改时间与大小",
+                    "内容一致但时间被重写时自动保持已打印。", null, null);
         }
 
         body.addView(ui.sectionLabel("清理与存储"));
@@ -3301,6 +3309,31 @@ public final class MainActivity extends Activity {
         if (!paper.outbound.isEmpty()) {
             addIdentity(body, paper.isDelivery() ? "关联出库单" : "出库单 · 点按复制",
                     paper.outbound, 15);
+        }
+
+        if (paper.contentVerified && paper.printed) {
+            TextView note = ui.text("文件时间已更新，内容与已打印版本一致，已保留打印记录。",
+                    13, ui.onSuccessContainer, false);
+            note.setLineSpacing(ui.dp(2), 1f);
+            note.setPadding(ui.dp(13), ui.dp(10), ui.dp(13), ui.dp(10));
+            note.setBackground(ui.rounded(ui.successContainer, M3.RADIUS_M));
+            LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(
+                    MATCH_PARENT, WRAP_CONTENT);
+            noteParams.topMargin = ui.dp(12);
+            body.addView(note, noteParams);
+        } else if (!paper.printed && paper.updatedAfterPrint) {
+            TextView note = ui.text("文件已重新生成"
+                    + (paper.previousPrintedAt > 0
+                    ? "，之前版本于 " + paper.previousPrintedLabel() + " 已打印" : "，之前版本已打印")
+                    + "。请核对内容后再打印。",
+                    13, ui.onWarningContainer, false);
+            note.setLineSpacing(ui.dp(2), 1f);
+            note.setPadding(ui.dp(13), ui.dp(10), ui.dp(13), ui.dp(10));
+            note.setBackground(ui.rounded(ui.warningContainer, M3.RADIUS_M));
+            LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(
+                    MATCH_PARENT, WRAP_CONTENT);
+            noteParams.topMargin = ui.dp(12);
+            body.addView(note, noteParams);
         }
 
         if (!paper.summary.isEmpty()) {

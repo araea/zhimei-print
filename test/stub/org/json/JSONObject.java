@@ -26,4 +26,9 @@ public class JSONObject {
         Object value = values.get(key);
         return value instanceof Number number ? number.longValue() : fallback;
     }
+
+    public boolean optBoolean(String key, boolean fallback) {
+        Object value = values.get(key);
+        return value instanceof Boolean flag ? flag : fallback;
+    }
 }

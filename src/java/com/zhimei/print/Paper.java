@@ -76,6 +76,12 @@ final class Paper {
     long printedAt;
     boolean manualUnprinted;
     long pinnedUntil;
+    /** 文件时间与已打印版本不同，但 SHA-256 内容一致，已保留打印状态。 */
+    boolean contentVerified;
+    /** 这是同一个文件名的新内容版本，旧版本此前已经打印过。 */
+    boolean updatedAfterPrint;
+    /** 上一次已打印版本的核实时间；没有旧打印记录时为 0。 */
+    long previousPrintedAt;
 
     // 缓存跟随一次扫描产生的对象释放，避免跨版本或跨任务复用。
     private String searchText;
@@ -503,8 +509,23 @@ final class Paper {
         if (printedAt > 0) {
             text.append("于 ").append(printedLabel());
         }
+        if (contentVerified) {
+            text.append("，文件时间已更新，内容与已打印版本一致，已保留打印记录");
+        } else if (updatedAfterPrint) {
+            text.append("，文件已重新生成，之前版本");
+            if (previousPrintedAt > 0) {
+                text.append("于 ").append(previousPrintedLabel());
+            }
+            text.append("已打印");
+        }
         spoken = text.toString();
         return spoken;
+    }
+
+    /** 同一文件名的新版本出现时，说明旧版本何时打印过。 */
+    String previousPrintedLabel() {
+        if (previousPrintedAt <= 0) return "";
+        return FULL.format(Instant.ofEpochMilli(previousPrintedAt).atZone(BEIJING));
     }
 
     boolean sameVersion(long mtime, long size) {
