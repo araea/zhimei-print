@@ -52,6 +52,7 @@ final class M3 {
     final int onPrimary;
     final int primaryContainer;
     final int onPrimaryContainer;
+    final int secondary;
     final int secondaryContainer;
     final int onSecondaryContainer;
     final int tertiary;
@@ -95,6 +96,7 @@ final class M3 {
         onPrimary = color(R.color.on_primary);
         primaryContainer = color(style.palette.container);
         onPrimaryContainer = color(style.palette.onContainer);
+        secondary = color(R.color.secondary);
         secondaryContainer = color(R.color.secondary_container);
         onSecondaryContainer = color(R.color.on_secondary_container);
         tertiary = color(R.color.tertiary);

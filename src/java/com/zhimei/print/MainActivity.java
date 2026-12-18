@@ -45,6 +45,7 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -90,6 +91,7 @@ public final class MainActivity extends Activity {
     private FrameLayout listBannerSlot;
     private FrameLayout stateBannerSlot;
     private LinearLayout listIntro;
+    private LinearLayout listSection;
     private LinearLayout stateHost;
     private FrameLayout stateContent;
     private CompleteHome completeHome;
@@ -109,6 +111,12 @@ public final class MainActivity extends Activity {
     private final Set<String> cleanupPacks = new HashSet<>();
     private final Set<String> protectedPaperNames = new HashSet<>();
     private final Set<String> protectedPackNames = new HashSet<>();
+    /** 已打印页文件夹展开状态；按「班次开始时间|类型键」记忆，重扫与换页不丢。 */
+    private final Set<String> expandedPrintedFolders = new LinkedHashSet<>();
+    /** 查找结果里临时收起的文件夹；查询词变化时清空，让匹配结果默认展开。 */
+    private final Set<String> collapsedSearchFolders = new HashSet<>();
+    private List<PrintedFeed.Entry> printedFeed = Collections.emptyList();
+    private String printedOverview = "";
     private boolean cleaning;
     private boolean printDanger;
     private boolean limitedHeight;
@@ -176,6 +184,11 @@ public final class MainActivity extends Activity {
             ArrayList<String> saved = savedInstanceState.getStringArrayList("selected");
             if (saved != null) {
                 selected.addAll(saved);
+            }
+            ArrayList<String> expanded = savedInstanceState.getStringArrayList(
+                    "expandedPrintedFolders");
+            if (expanded != null) {
+                expandedPrintedFolders.addAll(expanded);
             }
         }
         buildUi();
@@ -253,6 +266,8 @@ public final class MainActivity extends Activity {
         outState.putString("historyQuery", queries[TAB_PRINTED]);
         outState.putBoolean("findingPending", findingPending);
         outState.putStringArrayList("selected", new ArrayList<>(selected));
+        outState.putStringArrayList("expandedPrintedFolders",
+                new ArrayList<>(expandedPrintedFolders));
         super.onSaveInstanceState(outState);
     }
 
@@ -345,6 +360,36 @@ public final class MainActivity extends Activity {
         searchBar.setPadding(ui.dp(14), 0, ui.dp(14), ui.dp(8));
         page.addView(searchBar);
 
+        // 概览、查找与清理入口固定在列表上方：查找输入时也能看到结果数量与清理入口。
+        listSection = ui.row();
+        listSection.setPadding(ui.dp(14), 0, ui.dp(14), 0);
+        overview = ui.text("", 13, ui.onSurfaceVariant, true);
+        overview.setPadding(ui.dp(5), ui.dp(5), 0, ui.dp(10));
+        if (Build.VERSION.SDK_INT >= 28) overview.setAccessibilityHeading(true);
+        listSection.addView(overview, flex());
+        findPending = ui.textButton("查找");
+        findPending.setPadding(ui.dp(8), 0, ui.dp(6), 0);
+        ui.startIcon(findPending, R.drawable.ic_search, ui.primary);
+        findPending.setContentDescription("查找未打印纸单");
+        findPending.setOnClickListener(v -> {
+            findingPending = true;
+            setTab(TAB_UNPRINTED);
+            if (search != null) {
+                search.requestFocus();
+                search.post(() -> getSystemService(InputMethodManager.class)
+                        .showSoftInput(search, InputMethodManager.SHOW_IMPLICIT));
+            }
+        });
+        listSection.addView(findPending);
+        cleanupAction = ui.textButton("选择清理");
+        cleanupAction.setPadding(ui.dp(8), 0, ui.dp(6), 0);
+        ui.startIcon(cleanupAction, R.drawable.ic_clean, ui.primary);
+        cleanupAction.setContentDescription("选择要清理的已打印纸单或打印包");
+        cleanupAction.setOnClickListener(v -> toggleCleanupSelection());
+        cleanupAction.setVisibility(View.GONE);
+        listSection.addView(cleanupAction);
+        page.addView(listSection, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
         FrameLayout contentHost = new FrameLayout(this);
         page.addView(contentHost, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f));
 
@@ -361,33 +406,6 @@ public final class MainActivity extends Activity {
         listIntro = ui.column();
         listBannerSlot = new FrameLayout(this);
         listIntro.addView(listBannerSlot, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-        LinearLayout section = ui.row();
-        overview = ui.text("", 13, ui.onSurfaceVariant, true);
-        overview.setPadding(ui.dp(5), ui.dp(5), 0, ui.dp(10));
-        if (Build.VERSION.SDK_INT >= 28) overview.setAccessibilityHeading(true);
-        section.addView(overview, flex());
-        findPending = ui.textButton("查找");
-        findPending.setPadding(ui.dp(8), 0, ui.dp(6), 0);
-        ui.startIcon(findPending, R.drawable.ic_search, ui.primary);
-        findPending.setContentDescription("查找未打印纸单");
-        findPending.setOnClickListener(v -> {
-            findingPending = true;
-            setTab(TAB_UNPRINTED);
-            if (search != null) {
-                search.requestFocus();
-                search.post(() -> getSystemService(InputMethodManager.class)
-                        .showSoftInput(search, InputMethodManager.SHOW_IMPLICIT));
-            }
-        });
-        section.addView(findPending);
-        cleanupAction = ui.textButton("选择清理");
-        cleanupAction.setPadding(ui.dp(8), 0, ui.dp(6), 0);
-        ui.startIcon(cleanupAction, R.drawable.ic_clean, ui.primary);
-        cleanupAction.setContentDescription("选择要清理的已打印纸单或打印包");
-        cleanupAction.setOnClickListener(v -> toggleCleanupSelection());
-        cleanupAction.setVisibility(View.GONE);
-        section.addView(cleanupAction);
-        listIntro.addView(section, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         list.addHeaderView(listIntro, null, false);
         list.setAdapter(adapter);
         contentHost.addView(list, match());
@@ -550,15 +568,15 @@ public final class MainActivity extends Activity {
 
     private void buildSearch() {
         searchField = ui.row();
-        searchField.setBackground(ui.rounded(ui.surfaceContainer, 24));
+        searchField.setBackground(ui.rounded(ui.surfaceContainer, 26));
         searchBar.addView(searchField, flex());
         search = new EditText(ui.context);
         search.setSingleLine();
         search.setOnFocusChangeListener((v, focused) -> {
             if (searchField != null) {
                 searchField.setBackground(focused
-                        ? ui.stroked(ui.surfaceLow, 24, ui.primary, 1.5f)
-                        : ui.rounded(ui.surfaceContainer, 24));
+                        ? ui.stroked(ui.surfaceLow, 26, ui.primary, 1.5f)
+                        : ui.rounded(ui.surfaceContainer, 26));
             }
             if (limitedHeight) updateSelection();
         });
@@ -590,8 +608,9 @@ public final class MainActivity extends Activity {
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
                 if (switchingTab) return;
                 queries[tab] = s.toString();
+                if (tab == TAB_PRINTED) collapsedSearchFolders.clear();
                 refreshList();
-                list.setSelection(0);
+                list.setSelectionFromTop(0, 0);
             }
         });
     }
@@ -633,8 +652,6 @@ public final class MainActivity extends Activity {
             if (snapshot != null && !snapshot.unprinted.isEmpty()) {
                 overview.setText("按出单时间从早到晚");
             }
-        } else {
-            overview.setText("最新打印在前");
         }
     }
 
@@ -1063,7 +1080,16 @@ public final class MainActivity extends Activity {
     private void displayTab() {
         updateHeader();
         if (list.getVisibility() == View.VISIBLE) {
-            list.setSelectionFromTop(Math.min(positions[tab], adapter.getCount()), offsets[tab]);
+            final int targetTab = tab;
+            final int position = Math.min(positions[tab], adapter.getCount());
+            final int offset = offsets[tab];
+            list.setSelectionFromTop(position, offset);
+            // 刷新与切换页签在同一帧完成布局；再补一次，避免旧页的滚动偏移把首行裁掉。
+            list.post(() -> {
+                if (list != null && tab == targetTab && list.getVisibility() == View.VISIBLE) {
+                    list.setSelectionFromTop(Math.min(position, adapter.getCount()), offset);
+                }
+            });
         }
     }
 
@@ -1077,6 +1103,11 @@ public final class MainActivity extends Activity {
         if (show) {
             if (search == null) buildSearch();
             switchingTab = true;
+            search.setHint(ui.largeType()
+                    ? "搜索单号、供应商或部位"
+                    : tab == TAB_PRINTED
+                    ? "搜索已打印单号、供应商、部位或序号"
+                    : "搜索单号、供应商、部位或序号");
             if (!queries[tab].contentEquals(search.getText())) {
                 search.setText(queries[tab]);
             }
@@ -1087,9 +1118,79 @@ public final class MainActivity extends Activity {
 
     private void refreshList() {
         filterPapers();
+        rebuildPrintedFeed();
         updateSelection();
         adapter.notifyDataSetChanged();
         updateEmpty();
+    }
+
+    /** 一次构建班次 → 文件夹 → 行的扁平模型，滚动时不再重复分组。 */
+    private void rebuildPrintedFeed() {
+        if (tab != TAB_PRINTED || snapshot == null) {
+            printedFeed = Collections.emptyList();
+            printedOverview = "";
+            return;
+        }
+        boolean filtered = matches != null;
+        List<Paper> source = filtered ? matches : snapshot.printed;
+        printedFeed = PrintedFeed.build(source, filtered, expandedPrintedFolders,
+                collapsedSearchFolders, System.currentTimeMillis());
+        if (filtered) return;
+        int shifts = 0;
+        int groups = 0;
+        for (PrintedFeed.Entry entry : printedFeed) {
+            if (entry.type == PrintedFeed.TYPE_SHIFT) {
+                shifts++;
+                groups += entry.shiftGroups;
+            }
+        }
+        printedOverview = shifts + " 个班次 · " + groups + " 类 · " + source.size() + " 份";
+        if (ui.largeType()) {
+            printedOverview = shifts + " 班次 · " + source.size() + " 份";
+        }
+        if (!cleanupSelecting) overview.setText(printedOverview);
+    }
+
+    private void togglePrintedFolder(PrintedFeed.Entry entry) {
+        if (entry == null || entry.folderKey == null) return;
+        boolean filtering = matches != null;
+        if (entry.expanded) {
+            if (filtering) collapsedSearchFolders.add(entry.folderKey);
+            else expandedPrintedFolders.remove(entry.folderKey);
+        } else {
+            if (filtering) collapsedSearchFolders.remove(entry.folderKey);
+            else expandedPrintedFolders.add(entry.folderKey);
+        }
+        rebuildPrintedFeed();
+        adapter.notifyDataSetChanged();
+    }
+
+    private void togglePrintedFolderCleanup(PrintedFeed.Entry entry) {
+        if (entry == null || !cleanupSelecting || blockedByBatch()) return;
+        long now = System.currentTimeMillis();
+        List<Paper> cleanable = new ArrayList<>();
+        for (Paper paper : entry.papers) {
+            if (Cleanup.cleanablePaper(paper, now, protectedPaperNames)) {
+                cleanable.add(paper);
+            }
+        }
+        if (cleanable.isEmpty()) {
+            toast("这项正在打印或已变化，暂不能清理");
+            return;
+        }
+        boolean all = true;
+        for (Paper paper : cleanable) {
+            if (!cleanupPapers.contains(paper.name)) {
+                all = false;
+                break;
+            }
+        }
+        for (Paper paper : cleanable) {
+            if (all) cleanupPapers.remove(paper.name);
+            else cleanupPapers.add(paper.name);
+        }
+        adapter.notifyDataSetChanged();
+        updateSelection();
     }
 
     private boolean recent() {
@@ -1101,6 +1202,9 @@ public final class MainActivity extends Activity {
         boolean complete = recent();
         boolean blank = complete || adapter.getCount() == 0;
         list.setVisibility(blank ? View.GONE : View.VISIBLE);
+        if (listSection != null) {
+            listSection.setVisibility(blank ? View.GONE : View.VISIBLE);
+        }
         stateHost.setVisibility(blank ? View.VISIBLE : View.GONE);
         attachBanners(blank);
         findPending.setVisibility(!blank && tab == TAB_UNPRINTED && !findingPending
@@ -3579,26 +3683,42 @@ public final class MainActivity extends Activity {
         public int getCount() {
             if (snapshot == null) return 0;
             if (tab == TAB_PACKS) return snapshot.packs.size();
+            if (tab == TAB_PRINTED) return printedFeed.size();
             if (matches != null) return matches.size();
-            if (tab == TAB_PRINTED) return snapshot.printed.size();
             return recent() ? Math.min(3, snapshot.printed.size()) : snapshot.unprinted.size();
         }
 
         @Override
         public Object getItem(int position) {
             if (tab == TAB_PACKS) return snapshot.packs.get(position);
+            if (tab == TAB_PRINTED) return printedFeed.get(position);
             if (matches != null) return matches.get(position);
             return (tab == TAB_PRINTED || recent() ? snapshot.printed : snapshot.unprinted).get(position);
         }
 
         @Override public long getItemId(int position) { return position; }
 
+        @Override public int getViewTypeCount() { return 3; }
+
+        @Override
+        public int getItemViewType(int position) {
+            if (tab == TAB_PRINTED) {
+                PrintedFeed.Entry entry = printedFeed.get(position);
+                if (entry.type == PrintedFeed.TYPE_SHIFT) return 1;
+                if (entry.type == PrintedFeed.TYPE_FOLDER) return 2;
+                return 0;
+            }
+            return 0;
+        }
+
         @Override
         public View getView(int position, View recycled, ViewGroup parent) {
-            DocumentRow row = recycled == null
-                    ? new DocumentRow(ui, this::toggle, MainActivity.this::showPaperSheet,
-                            MainActivity.this::showPackSheet, this::togglePack)
-                    : (DocumentRow) recycled;
+            if (tab == TAB_PRINTED) {
+                return printedView(position, recycled);
+            }
+            DocumentRow row = recycled instanceof DocumentRow ? (DocumentRow) recycled
+                    : new DocumentRow(ui, this::toggle, MainActivity.this::showPaperSheet,
+                            MainActivity.this::showPackSheet, this::togglePack);
             Object item = getItem(position);
             boolean cleanupMode = cleanupSelecting
                     && (tab == TAB_PRINTED || tab == TAB_PACKS);
@@ -3622,6 +3742,51 @@ public final class MainActivity extends Activity {
                 }
             }
             row.group(position == 0, position == getCount() - 1);
+            return row;
+        }
+
+        private View printedView(int position, View recycled) {
+            PrintedFeed.Entry entry = printedFeed.get(position);
+            if (entry.type == PrintedFeed.TYPE_SHIFT) {
+                PrintedShiftRow row = recycled instanceof PrintedShiftRow
+                        ? (PrintedShiftRow) recycled : new PrintedShiftRow(ui);
+                row.bind(entry);
+                return row;
+            }
+            if (entry.type == PrintedFeed.TYPE_FOLDER) {
+                PrintedFolderRow row = recycled instanceof PrintedFolderRow
+                        ? (PrintedFolderRow) recycled : new PrintedFolderRow(ui);
+                int selected = 0;
+                int cleanable = 0;
+                if (cleanupSelecting) {
+                    long now = System.currentTimeMillis();
+                    for (Paper paper : entry.papers) {
+                        if (!Cleanup.cleanablePaper(paper, now, protectedPaperNames)) continue;
+                        cleanable++;
+                        if (cleanupPapers.contains(paper.name)) selected++;
+                    }
+                }
+                row.bind(entry, cleanupSelecting, selected, cleanable,
+                        v -> togglePrintedFolder(entry),
+                        v -> togglePrintedFolderCleanup(entry));
+                return row;
+            }
+            DocumentRow row = recycled instanceof DocumentRow ? (DocumentRow) recycled
+                    : new DocumentRow(ui, this::toggle, MainActivity.this::showPaperSheet,
+                            MainActivity.this::showPackSheet, this::togglePack);
+            Paper paper = entry.paper;
+            if (cleanupSelecting) {
+                boolean selectable = Cleanup.cleanablePaper(paper, System.currentTimeMillis(),
+                        protectedPaperNames);
+                row.bindCleanup(paper, selectable, cleanupPapers.contains(paper.name),
+                        entry.nested);
+            } else if (entry.nested) {
+                row.bindFolderChild(paper);
+            } else {
+                row.bind(paper, false, null, true);
+            }
+            if (entry.nested) row.group(entry.firstInFolder, entry.lastInFolder);
+            else row.group(true, true);
             return row;
         }
 

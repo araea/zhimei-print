@@ -33,8 +33,11 @@ final class DocumentRow extends LinearLayout {
     private final Consumer<PrintPack> togglePack;
     private final boolean compact;
     private final boolean stacked;
+    private final int baseBottomInset;
+    private final int nestedInset;
     private Paper paper;
     private PrintPack pack;
+    private boolean nested;
     private boolean selectable;
     private Integer order;
     private boolean checkMode;
@@ -54,7 +57,9 @@ final class DocumentRow extends LinearLayout {
         boolean relaxed = ui.style.density == 2;
         stacked = ui.largeType();
         int vertical = ui.dp(compact ? 7 : relaxed ? 14 : 8);
-        setPadding(0, 0, 0, ui.dp(relaxed ? 4 : 2));
+        baseBottomInset = ui.dp(relaxed ? 4 : 2);
+        nestedInset = ui.dp(12);
+        setPadding(0, 0, 0, baseBottomInset);
         card = ui.row();
         card.setPadding(ui.dp(11), vertical, 0, vertical);
         card.setMinimumHeight(ui.dp(compact ? 58 : relaxed ? 76 : 66));
@@ -163,26 +168,48 @@ final class DocumentRow extends LinearLayout {
 
     /** `showOrderTime` 用于已打印列表：排序按出单时间，行尾也显示同一个时间方便核对。 */
     void bind(Paper item, boolean selectable, Integer order, boolean showOrderTime) {
-        bindPaper(item, selectable, showOrderTime);
+        bindPaper(item, selectable, showOrderTime, false);
         checkMode = false;
         setOrder(selectable ? order : null);
     }
 
+    /** 已打印文件夹展开后的子行：缩进一级，标题只保留序号，类型已由文件夹标题说明。 */
+    void bindFolderChild(Paper item) {
+        bindPaper(item, false, true, true);
+        checkMode = false;
+        setOrder(null);
+    }
+
     /** 清理多选：用勾选标记而不是打印序号，避免和未打印页的打印顺序混淆。 */
     void bindCleanup(Paper item, boolean selectable, boolean checked) {
-        bindPaper(item, selectable, false);
+        bindCleanup(item, selectable, checked, false);
+    }
+
+    void bindCleanup(Paper item, boolean selectable, boolean checked, boolean folderChild) {
+        bindPaper(item, selectable, false, folderChild);
         checkMode = true;
         more.setVisibility(selectable ? GONE : VISIBLE);
         setCheck(selectable && checked);
     }
 
-    private void bindPaper(Paper item, boolean selectable, boolean showOrderTime) {
+    private void setNested(boolean value) {
+        if (nested == value) return;
+        nested = value;
+        shape = -1;
+        setPadding(nested ? nestedInset : 0, 0, 0, baseBottomInset);
+    }
+
+    private void bindPaper(Paper item, boolean selectable, boolean showOrderTime,
+                           boolean folderChild) {
         paper = item;
         pack = null;
+        setNested(folderChild);
         more.setVisibility(VISIBLE);
         this.selectable = selectable;
-        title.setText(item.title());
-        time.setText(!showOrderTime && item.printedAt > 0 ? item.printedLabel() : item.timeLabel());
+        title.setText(folderChild && item.seq > 0 ? "第 " + item.seq + " 序" : item.title());
+        time.setText(showOrderTime
+                ? item.clockLabel()
+                : (!showOrderTime && item.printedAt > 0 ? item.printedLabel() : item.timeLabel()));
         time.setTextColor(item.printed ? ui.success : ui.onSurfaceVariant);
         codes(item.board, item.outbound);
         String tag = item.direction.isEmpty() ? item.label
@@ -227,6 +254,7 @@ final class DocumentRow extends LinearLayout {
     }
 
     void preview() {
+        setNested(false);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
         card.setFocusable(false);
@@ -266,6 +294,7 @@ final class DocumentRow extends LinearLayout {
     private void bindPack(PrintPack item) {
         paper = null;
         pack = item;
+        setNested(false);
         more.setVisibility(VISIBLE);
         selectable = false;
         order = null;
@@ -352,11 +381,12 @@ final class DocumentRow extends LinearLayout {
     void group(boolean first, boolean last) {
         this.first = first;
         this.last = last;
-        int next = (first ? 1 : 0) | (last ? 2 : 0) | (marked ? 4 : 0);
+        int next = (first ? 1 : 0) | (last ? 2 : 0) | (marked ? 4 : 0)
+                | (nested ? 8 : 0);
         if (shape == next) return;
         shape = next;
-        int top = first ? 22 : marked ? 14 : 6;
-        int bottom = last ? 22 : marked ? 14 : 6;
+        int top = first ? (nested ? 16 : 22) : (nested ? 8 : 6);
+        int bottom = last ? (nested ? 16 : 22) : (nested ? 8 : 6);
         card.setBackground(ui.ripple(ui.corners(marked ? ui.primaryContainer : ui.surfaceLow,
                 top, top, bottom, bottom), ui.onSurface));
     }

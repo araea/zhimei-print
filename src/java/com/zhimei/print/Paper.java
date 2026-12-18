@@ -6,10 +6,10 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.attribute.BasicFileAttributes;
-import java.text.SimpleDateFormat;
-import java.util.Date;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Locale;
-import java.util.TimeZone;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -35,10 +35,13 @@ final class Paper {
     private static final Pattern SEQ = Pattern.compile("第\\s*(\\d+)\\s*序");
     private static final Pattern BOARD = Pattern.compile("RLN[A-Za-z0-9]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern OUTBOUND = Pattern.compile("PDO[A-Za-z0-9]+", Pattern.CASE_INSENSITIVE);
-    private static final TimeZone BEIJING = TimeZone.getTimeZone("Asia/Shanghai");
-    private static final SimpleDateFormat CLOCK = format("HH:mm");
-    private static final SimpleDateFormat MONTH_DAY = format("MM-dd");
-    private static final SimpleDateFormat FULL = format("MM-dd HH:mm");
+    private static final ZoneId BEIJING = ShiftCalendar.ZONE;
+    private static final DateTimeFormatter CLOCK =
+            DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA);
+    private static final DateTimeFormatter MONTH_DAY =
+            DateTimeFormatter.ofPattern("MM-dd", Locale.CHINA);
+    private static final DateTimeFormatter FULL =
+            DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.CHINA);
 
 
     final File file;
@@ -62,9 +65,9 @@ final class Paper {
     final long created;
     final long mtime;
     final long size;
-    /** 排序缓存：出单时间、同日分组与合并分组键，扫描排序时不重复拼接。 */
+    /** 排序缓存：出单时间、所属班次开始时间与合并分组键，扫描排序时不重复计算。 */
     final long sortTime;
-    final long sortDay;
+    final long shiftStart;
     final String sortGroup;
 
     boolean printed;
@@ -82,6 +85,7 @@ final class Paper {
     private boolean spokenPrinted;
     private String shortTime;
     private long labelDay;
+    private String clockTime;
     private String printTime;
     private long labelPrintedAt;
 
@@ -107,7 +111,7 @@ final class Paper {
         this.mtime = attributes.lastModifiedTime().toMillis();
         this.size = attributes.size();
         this.sortTime = created > 0 ? created * 1000L : this.mtime;
-        this.sortDay = Math.floorDiv(this.sortTime + BEIJING.getOffset(this.sortTime), 86400_000L);
+        this.shiftStart = ShiftCalendar.shiftStart(this.sortTime);
         this.sortGroup = kind + '\n' + supplier + '\n' + part;
     }
 
@@ -130,7 +134,7 @@ final class Paper {
         this.mtime = source.mtime;
         this.size = source.size;
         this.sortTime = source.sortTime;
-        this.sortDay = source.sortDay;
+        this.shiftStart = source.shiftStart;
         this.sortGroup = source.sortGroup;
     }
 
@@ -272,16 +276,6 @@ final class Paper {
         } catch (Exception ignored) {
             return 0;
         }
-    }
-
-    private static SimpleDateFormat format(String pattern) {
-        SimpleDateFormat format = new SimpleDateFormat(pattern, Locale.CHINA);
-        format.setTimeZone(BEIJING);
-        return format;
-    }
-
-    private static Date at(long millis) {
-        return new Date(millis);
     }
 
     boolean isDelivery() {
@@ -426,20 +420,29 @@ final class Paper {
 
     String fullTimeLabel() {
         long when = created > 0 ? created * 1000L : mtime;
-        return FULL.format(at(when));
+        return FULL.format(Instant.ofEpochMilli(when).atZone(BEIJING));
     }
 
     /** 列表右侧：今天只给时分，旧单给月日。 */
     String timeLabel() {
         long now = System.currentTimeMillis();
-        long today = (now + BEIJING.getOffset(now)) / 86400_000L;
+        long today = Instant.ofEpochMilli(now).atZone(BEIJING).toLocalDate().toEpochDay();
         if (shortTime == null || today != labelDay) {
             long when = sortTime();
-            long day = (when + BEIJING.getOffset(when)) / 86400_000L;
-            shortTime = (day == today ? CLOCK : MONTH_DAY).format(at(when));
+            long day = Instant.ofEpochMilli(when).atZone(BEIJING).toLocalDate().toEpochDay();
+            shortTime = (day == today ? CLOCK : MONTH_DAY)
+                    .format(Instant.ofEpochMilli(when).atZone(BEIJING));
             labelDay = today;
         }
         return shortTime;
+    }
+
+    /** 已打印列表在班次标题下只需要时分；日期由班次标题负责。 */
+    String clockLabel() {
+        if (clockTime == null) {
+            clockTime = CLOCK.format(Instant.ofEpochMilli(sortTime()).atZone(BEIJING));
+        }
+        return clockTime;
     }
 
     String createdLabel() {
@@ -450,7 +453,7 @@ final class Paper {
         if (printedAt <= 0) return "";
         if (printTime == null || labelPrintedAt != printedAt) {
             labelPrintedAt = printedAt;
-            printTime = FULL.format(at(printedAt));
+            printTime = FULL.format(Instant.ofEpochMilli(printedAt).atZone(BEIJING));
         }
         return printTime;
     }

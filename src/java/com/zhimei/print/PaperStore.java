@@ -17,11 +17,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.HashSet;
 
 /**
  * 目录扫描 + 共享打印状态。状态文件是 App 与知微之间唯一的约定：
@@ -162,43 +162,9 @@ final class PaperStore {
     }
 
 
-    /**
-     * 已打印列表先按出单日期倒序，同一天里按「供应商 + 部位 + 类别」把同一排序
-     * 种类归在一起；组内与各组之间仍以新单在前，跨天严格保持日期倒序。
-     */
+    /** 已打印列表按现场班次归属，班次内新单在前；文件夹分组由 PrintedFeed 一次构建。 */
     private static void sortPrinted(List<Paper> printed) {
-        final Map<Long, Map<String, Long>> latestByDay = new HashMap<>();
-        for (Paper paper : printed) {
-            Map<String, Long> groups = latestByDay.get(paper.sortDay);
-            if (groups == null) {
-                groups = new HashMap<>();
-                latestByDay.put(paper.sortDay, groups);
-            }
-            Long old = groups.get(paper.sortGroup);
-            if (old == null || paper.sortTime > old) {
-                groups.put(paper.sortGroup, paper.sortTime);
-            }
-        }
-        printed.sort((left, right) -> {
-            int order = Long.compare(right.sortDay, left.sortDay);
-            if (order != 0) return order;
-            Map<String, Long> groups = latestByDay.get(left.sortDay);
-            long leftLatest = groups == null ? left.sortTime
-                    : groups.getOrDefault(left.sortGroup, left.sortTime);
-            long rightLatest = groups == null ? right.sortTime
-                    : groups.getOrDefault(right.sortGroup, right.sortTime);
-            order = Long.compare(rightLatest, leftLatest);
-            if (order != 0) return order;
-            order = left.sortGroup.compareTo(right.sortGroup);
-            if (order != 0) return order;
-            order = Long.compare(right.sortTime, left.sortTime);
-            if (order != 0) return order;
-            order = Integer.compare(left.seq, right.seq);
-            if (order != 0) return order;
-            order = Integer.compare(left.directionRank(), right.directionRank());
-            if (order != 0) return order;
-            return left.name.compareTo(right.name);
-        });
+        PrintedFeed.sortForPrinted(printed);
     }
 
     /** 同一文件版本与索引版本下复用上次解析好的身份字段，只重新套用打印状态。 */

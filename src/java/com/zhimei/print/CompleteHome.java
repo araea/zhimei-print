@@ -114,7 +114,7 @@ final class CompleteHome extends LinearLayout {
 
         // 三格指标合并到主卡底部，用细竖线分隔，不再摆三张独立白卡。
         LinearLayout metrics = stacked ? ui.column() : ui.row();
-        String[] labels = {"累计已打印", "今日已打印", "最近打印"};
+        String[] labels = {"累计已打印", "本班已打印", "最近打印"};
         for (int i = 0; i < 3; i++) {
             if (stacked && i > 0) {
                 View line = new View(ui.context);
@@ -273,13 +273,17 @@ final class CompleteHome extends LinearLayout {
 
     void bind(List<Paper> printed, String cleanTitle, String cleanBody) {
         int total = printed == null ? 0 : printed.size();
+        long now = System.currentTimeMillis();
         long todayStart = startOfToday();
-        int today = 0;
+        long shiftStart = ShiftCalendar.shiftStart(now);
+        long shiftEnd = ShiftCalendar.shiftEnd(shiftStart);
+        String shiftName = ShiftCalendar.currentShiftName(now);
+        int shiftCount = 0;
         long latest = 0;
         if (printed != null) {
             for (Paper paper : printed) {
                 long when = paper.printedAt > 0 ? paper.printedAt : paper.mtime;
-                if (when >= todayStart) today++;
+                if (when >= shiftStart && when < shiftEnd) shiftCount++;
                 if (when > latest) latest = when;
             }
         }
@@ -288,13 +292,14 @@ final class CompleteHome extends LinearLayout {
                 : "—";
         heroBody.setText(total == 0
                 ? "等待下一次出单。"
-                : "共 " + total + " 份已核实出纸 · 最近核对 " + latestLabel);
+                : "共 " + total + " 份已核实出纸 · 当前" + shiftName
+                        + " · 最近核对 " + latestLabel);
         metricValues[0].setText(String.valueOf(total));
         metricLabels[0].setText("累计已打印");
         metricTiles[0].setContentDescription("累计已打印 " + total + " 份");
-        metricValues[1].setText(String.valueOf(today));
-        metricLabels[1].setText("今日已打印");
-        metricTiles[1].setContentDescription("今日已打印 " + today + " 份");
+        metricValues[1].setText(String.valueOf(shiftCount));
+        metricLabels[1].setText("本班已打印");
+        metricTiles[1].setContentDescription("本班" + shiftName + "已打印 " + shiftCount + " 份");
         metricValues[2].setText(latestLabel);
         metricLabels[2].setText("最近打印");
         metricTiles[2].setContentDescription("最近打印时间 " + latestLabel);

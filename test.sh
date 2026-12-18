@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# 纯 JVM 回归：班次边界与已打印分组模型，不依赖 Android SDK。
+set -euo pipefail
+cd "$(dirname "$0")"
+OUT="build-test"
+rm -rf "$OUT"
+mkdir -p "$OUT"
+javac --release 17 -encoding UTF-8 -d "$OUT" \
+    test/stub/org/json/JSONObject.java \
+    src/java/com/zhimei/print/ShiftCalendar.java \
+    src/java/com/zhimei/print/Paper.java \
+    src/java/com/zhimei/print/PrintedFeed.java \
+    test/java/com/zhimei/print/ShiftAndFeedTest.java
+java -cp "$OUT" com.zhimei.print.ShiftAndFeedTest

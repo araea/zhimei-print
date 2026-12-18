@@ -7,6 +7,7 @@
 ```sh
 ./build.sh             # build/ZhimeiPrint.apk
 ./build.sh --install   # root 安装、授予所有文件访问并打开
+./test.sh              # 纯 JVM 回归：班次边界与已打印分组模型
 ```
 
 签名密钥默认在 `~/.local/share/zhimei-print/signing.p12`，密码在同目录 `signing-password`；
@@ -23,6 +24,10 @@
 - **紧凑和高密度**：完成页与列表共用表面色、薄描边和圆角，不用高饱和整块色卡；列表标准密度
   只保留一行摘要，详情看全文，行高收紧但触控区仍从 44–48dp 起。清理多选沿用同一行布局，
   用勾选标记替代打印序号，底栏实时显示预计释放空间。
+- **班次与文件夹**：已打印页以现场班次（07:00–19:00 白班、19:00–次日 07:00 夜班）为一级分组，
+  同班次同供应商、同部位排序单折叠为 M3E 文件夹卡，展开为缩进子行。概览/查找/清理固定在
+  列表上方；`PrintedFeed` 一次构建扁平「班次 → 文件夹 → 纸单」模型，`getView` 只读模型，
+  滚动与清理勾选不重新分组排序；`Paper.shiftStart` 在扫描构造时一次算好。
 - 交互参考 [Apple HIG](https://developer.apple.com/design/human-interface-guidelines/accessibility)，
   使用 48dp 起的按钮触控区，长按可执行的操作也可点按行尾菜单。多选用顺序编号、清理多选用
   勾选标记，均带可朗读的选中状态提示。
