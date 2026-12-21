@@ -1,0 +1,16 @@
+# 只公开已签名的知微打印版本与清单。
+@zhimeiRelease path_regexp zhimeiRelease ^/zhimei-print/(latest\.json|ZhimeiPrint-[0-9]+\.[0-9]+\.[0-9]+\.apk)$
+handle @zhimeiRelease {
+	uri strip_prefix /zhimei-print
+	root * /var/www/zhimei-print
+	header {
+		Cache-Control "no-cache"
+		X-Content-Type-Options "nosniff"
+	}
+	@zhimeiApk path *.apk
+	header @zhimeiApk {
+		Content-Type "application/vnd.android.package-archive"
+		Content-Disposition "attachment"
+	}
+	file_server
+}

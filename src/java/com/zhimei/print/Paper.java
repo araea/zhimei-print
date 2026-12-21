@@ -57,6 +57,7 @@ final class Paper {
     final int seq;
     final String board;
     final String outbound;
+    final String sourceId;
     /** 配送编号（看板号-行号）；排序单为空。 */
     final String deliveryNo;
     final String direction;
@@ -97,7 +98,7 @@ final class Paper {
 
     private Paper(File file, String month, String kind, String supplier, String part, int seq,
                   String board, String outbound, String deliveryNo, String direction,
-                  String summary, long created, BasicFileAttributes attributes) {
+                  String summary, long created, String sourceId, BasicFileAttributes attributes) {
         this.file = file;
         this.name = file.getName();
         this.month = month;
@@ -110,6 +111,7 @@ final class Paper {
         this.seq = seq;
         this.board = clean(board);
         this.outbound = clean(outbound);
+        this.sourceId = clean(sourceId);
         this.deliveryNo = clean(deliveryNo);
         this.direction = clean(direction);
         this.summary = clean(summary);
@@ -133,6 +135,7 @@ final class Paper {
         this.seq = source.seq;
         this.board = source.board;
         this.outbound = source.outbound;
+        this.sourceId = source.sourceId;
         this.deliveryNo = source.deliveryNo;
         this.direction = source.direction;
         this.summary = source.summary;
@@ -234,6 +237,7 @@ final class Paper {
             }
         }
 
+        String sourceId = "";
         if (meta != null) {
             // 索引是站点结构化字段的投影，优先于文件名猜测；空值不覆盖已有结果。
             kind = first(meta.optString("kind", ""), kind);
@@ -244,7 +248,11 @@ final class Paper {
                 seq = indexedSeq;
             }
             board = first(meta.optString("board", ""), board);
-            outbound = first(meta.optString("outbound", ""), outbound);
+            String indexedOutbound = meta.optString("outbound", "");
+            if (outbound.isEmpty() || outbound.equals(indexedOutbound)) {
+                outbound = first(indexedOutbound, outbound);
+                sourceId = meta.optString("id", "");
+            }
             deliveryNo = first(meta.optString("delivery_no", ""), deliveryNo);
             direction = meta.optString("direction", "");
             summary = meta.optString("summary", "");
@@ -254,7 +262,7 @@ final class Paper {
             seq = 0;
         }
         return new Paper(file, month, kind, supplier, part, seq, board, outbound,
-                deliveryNo, direction, summary, created, attributes);
+                deliveryNo, direction, summary, created, sourceId, attributes);
     }
 
     /** `美辰-雾灯` → 供应商 `美辰`、部位 `雾灯`；供应商名里不带 `-`。 */
@@ -282,6 +290,12 @@ final class Paper {
         } catch (Exception ignored) {
             return 0;
         }
+    }
+
+    String guideKey() {
+        if (!"board".equals(kind)) return null;
+        if (sourceId.matches("[A-Za-z0-9]{1,48}")) return sourceId;
+        return outbound.matches("PDO[A-Za-z0-9]{1,45}") ? "~" + outbound : "";
     }
 
     boolean isDelivery() {

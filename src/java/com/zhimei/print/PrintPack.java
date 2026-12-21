@@ -32,6 +32,7 @@ final class PrintPack {
     final int pages;
     /** 知微合并时每份纸单排了几份。旧索引没有这项时按 1 算。 */
     final int copies;
+    final int guideCount;
     final List<Item> items;
     /** 索引里有清单；没有清单时只能打开打印，不能自动回写成员状态。 */
     final boolean manifest;
@@ -46,7 +47,7 @@ final class PrintPack {
     final long pinnedUntil;
     private String displayTime;
 
-    private PrintPack(File file, long created, int pages, int copies, List<Item> items,
+    private PrintPack(File file, long created, int pages, int copies, int guideCount, List<Item> items,
                       boolean manifest, long pinnedUntil) {
         this.file = file;
         this.name = file.getName();
@@ -55,6 +56,7 @@ final class PrintPack {
         this.mtime = file.lastModified();
         this.size = file.length();
         this.pages = pages;
+        this.guideCount = Math.max(0, Math.min(guideCount, items.size()));
         this.copies = copies < 1 || copies > PdfMerger.MAX_COPIES ? 1 : copies;
         this.items = Collections.unmodifiableList(items);
         this.manifest = manifest;
@@ -96,7 +98,7 @@ final class PrintPack {
             if (mark != null) pinned = mark.optLong("pinned_until", 0);
         }
         if (meta == null) {
-            return new PrintPack(file, 0, 0, 1, new ArrayList<>(), false, pinned);
+            return new PrintPack(file, 0, 0, 1, 0, new ArrayList<>(), false, pinned);
         }
         long created = meta.optLong("created", 0);
         int pages = meta.optInt("pages", 0);
@@ -122,9 +124,10 @@ final class PrintPack {
         }
         if (array == null || items.size() != array.length() || pages <= 0
                 || !meta.optString("path").equals(DIR_NAME + "/" + file.getName())) {
-            return new PrintPack(file, created, 0, 1, new ArrayList<>(), false, pinned);
+            return new PrintPack(file, created, 0, 1, 0, new ArrayList<>(), false, pinned);
         }
-        return new PrintPack(file, created, pages, copies, items, !items.isEmpty(), pinned);
+        return new PrintPack(file, created, pages, copies, meta.optInt("guide_count", 0),
+                items, !items.isEmpty(), pinned);
     }
 
     boolean validName() {
@@ -214,6 +217,7 @@ final class PrintPack {
         if (pages > 0) {
             text.append(" · ").append(pages).append(" 页");
         }
+        if (guideCount > 0) text.append(" · 速查 ").append(guideCount).append(" 份");
         text.append(" · ").append(sizeLabel());
         if (stale) {
             text.append(" · 含旧版");

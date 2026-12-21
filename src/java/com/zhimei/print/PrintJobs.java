@@ -102,6 +102,7 @@ final class PrintJobs {
         final boolean system;
         /** 每份纸单连续排几份；打印包由知微排好，固定为 1。 */
         final int copies;
+        int guideCount;
         final List<Item> items = new ArrayList<>();
         String pack = "";
         long packTime, packSize;
@@ -120,6 +121,7 @@ final class PrintJobs {
             createdAt = o.getLong("created");
             system = o.getBoolean("system");
             copies = o.optInt("copies", 1);
+            guideCount = o.optInt("guideCount", 0);
             pack = o.getString("pack");
             packTime = o.getLong("packTime");
             packSize = o.getLong("packSize");
@@ -159,7 +161,7 @@ final class PrintJobs {
             for (Item item : items) a.put(item.json());
             return new JSONObject().put("name", name).put("created", createdAt)
                     .put("system", system).put("pages", pages).put("items", a)
-                    .put("copies", copies)
+                    .put("copies", copies).put("guideCount", guideCount)
                     .put("pack", pack).put("packTime", packTime).put("packSize", packSize)
                     .put("sha256", hash);
         }
@@ -182,7 +184,7 @@ final class PrintJobs {
 
     // 准备阶段失败只留下可清理的临时文件，禁止发送残缺文档。
     static Job prepare(Context c, List<Paper> papers, PrintPack pack, boolean system, int copies,
-                       PdfMerger.Progress progress) throws Exception {
+                       boolean guides, PdfMerger.Progress progress) throws Exception {
         // 打印包已经是知微按份数排好的成品，原样出纸，不再重复放大。
         int requested = pack != null ? 1 : Math.max(1, Math.min(copies, PdfMerger.MAX_COPIES));
         // 看板件配送单固定 1 份；多选排序单与配送单时任务记录排序单的份数。
@@ -191,7 +193,8 @@ final class PrintJobs {
         Job job = new Job(system, effective);
         if (!dir(c).isDirectory() && !dir(c).mkdirs()) throw new IOException("无法建立任务目录");
         File out = job.file(c);
-        try {
+        try (SortGuides tail = new SortGuides()) {
+            List<String> keys = new ArrayList<>();
             List<File> inputs = new ArrayList<>();
             List<Integer> perInput = new ArrayList<>();
             HashSet<String> seen = new HashSet<>();
@@ -200,7 +203,12 @@ final class PrintJobs {
                 job.items.add(new Item(p));
                 inputs.add(p.file);
                 perInput.add(pack != null ? 1 : p.copiesFor(requested));
+                if (guides && pack == null && p.guideKey() != null) keys.add(p.guideKey());
             }
+            if (!keys.isEmpty()) {
+                tail.append(c.getCacheDir(), keys, RemoteFiles::guides, inputs, perInput);
+            }
+            job.guideCount = pack == null ? keys.size() : pack.guideCount;
             int expected;
             boolean repaired = false;
             if (pack != null) {
@@ -256,6 +264,7 @@ final class PrintJobs {
         if (!old.hash.equals(digest(old.file(c)))) throw new IOException("快照已变化");
         Job job = new Job(system, old.copies);
         job.items.addAll(old.items);
+        job.guideCount = old.guideCount;
         job.pack = old.pack;
         job.packTime = old.packTime;
         job.packSize = old.packSize;

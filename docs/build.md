@@ -14,6 +14,12 @@
 发布时用同一把钥匙，升级不会签名冲突。可用 `ZHIMEI_PRINT_KEYSTORE` /
 `ZHIMEI_PRINT_KEY_PASSWORD_FILE` 覆盖。
 
+## 发布更新
+
+用正式签名构建并上传版本化 APK 到对应 GitHub Release。运行 `./deploy/publish-update.sh`，
+脚本核对版本、证书和 GitHub 资产摘要，经 SSH 发布只读路由与 APK。公网回读一致后原子替换
+`latest.json`。手机使用固定的 HTTPS 下载地址，由系统验证升级签名。
+
 ## 设计约束
 
 - **[Material 3 Expressive](https://developer.android.com/develop/ui/compose/components/button-group)**

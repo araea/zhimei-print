@@ -26,6 +26,7 @@ final class SystemPrint extends PrintDocumentAdapter {
         if (manager == null || manager.print(job.name,
                 new SystemPrint(job.file(activity), job.pages, finished),
                 new PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                        .setColorMode(PrintAttributes.COLOR_MODE_MONOCHROME)
                         .build()) == null) {
             throw new IllegalStateException("无法打开系统打印，请检查默认打印服务");
         }
