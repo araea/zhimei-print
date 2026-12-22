@@ -2518,14 +2518,14 @@ public final class MainActivity extends Activity {
     private void review(PrintJobs.Job job) {
         previewJob = null;
         boolean allowConfirmation = true;
-        String hint = "华为记录可能早于出纸，请先看实物";
+        String hint = "华为预览不会返回出纸回执，请对照实物核对页数后手动确认。";
         if (job.system) {
             try {
                 SystemPrint.Status state = SystemPrint.status(this, job);
                 hint = state.message;
                 allowConfirmation = state.allowConfirmation;
             } catch (Exception unavailable) {
-                hint = "系统状态不可用";
+                hint = "系统状态不可用，请对照实物核对页数";
             }
         }
         showReview(job, hint, allowConfirmation);
@@ -2550,11 +2550,11 @@ public final class MainActivity extends Activity {
         body.addView(message, messageParams);
         TextView instruction = ui.text(job.items.isEmpty()
                 ? "没有可核对的当前成员，请在列表逐单核实。"
-                : "请核实目标打印机已输出全部 " + job.pages + " 页"
+                : "请核对目标打印机已实际输出全部 " + job.pages + " 页"
                 + (job.copies > 1 ? "（" + job.items.size() + " 份纸单 · 打印份数 "
                 + job.copies + "）" : "")
-                + "。部分出纸时，请在列表逐单标记。"
-                + "下列 " + job.items.size() + " 份仅在版本仍一致时写入。",
+                + "，确认后才会把这些纸单记为已打印。部分出纸时先选「稍后核对」，"
+                + "再到未打印列表逐单标记。",
                 14, ui.onSurface, false);
         instruction.setLineSpacing(ui.dp(2), 1f);
         LinearLayout.LayoutParams instructionParams = new LinearLayout.LayoutParams(
@@ -2582,13 +2582,40 @@ public final class MainActivity extends Activity {
             memberParams.topMargin = ui.dp(10);
             body.addView(members, memberParams);
         }
-        Sheet sheet = sheet("出纸待核对", body);
+        final boolean canConfirm = allowConfirmation && !job.items.isEmpty();
+        final EditText printer;
+        if (canConfirm) {
+            printer = new EditText(ui.context);
+            printer.setTextColor(ui.onSurface);
+            printer.setHintTextColor(ui.onSurfaceVariant);
+            printer.setHint("实际出纸设备（可选，例如仓库 X1）");
+            printer.setSingleLine();
+            printer.setTextSize(15);
+            printer.setFilters(new android.text.InputFilter[]{
+                    new android.text.InputFilter.LengthFilter(60)});
+            printer.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+            printer.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+            printer.setBackground(ui.stroked(ui.surfaceLow, 16, ui.outlineVariant, 1f));
+            ui.focus(printer, ui.primary, 16);
+            String lastPrinter = getPreferences(MODE_PRIVATE).getString("lastPrinter", "");
+            if (!lastPrinter.isEmpty()) printer.setText(lastPrinter);
+            LinearLayout.LayoutParams printerParams = new LinearLayout.LayoutParams(
+                    MATCH_PARENT, WRAP_CONTENT);
+            printerParams.topMargin = ui.dp(12);
+            body.addView(printer, printerParams);
+        } else {
+            printer = null;
+        }
+
+        Sheet sheet = sheet("出纸核对", body);
         sheet.dialog.setOnCancelListener(d -> leavePending());
-        if (allowConfirmation && !job.items.isEmpty()) {
-            TextView mark = ui.button("核实 " + job.pages + " 页出纸与设备", true);
+        if (canConfirm) {
+            TextView mark = ui.button("确认全部 " + job.pages + " 页已出纸", true);
             mark.setOnClickListener(v -> {
+                String device = printer.getText().toString().trim();
+                getPreferences(MODE_PRIVATE).edit().putString("lastPrinter", device).apply();
                 sheet.dismiss();
-                confirmOutput(job);
+                finishJob(job, true, true, device);
             });
             sheet.actions.addView(mark);
         }
@@ -2598,33 +2625,14 @@ public final class MainActivity extends Activity {
             leavePending();
         });
         sheet.actions.addView(later);
-        TextView check = ui.textButton(job.system ? "刷新系统任务" : "查询本次华为记录（需 root）");
-        check.setOnClickListener(v -> {
-            if (job.system) {
+        if (job.system) {
+            TextView check = ui.textButton("刷新系统任务");
+            check.setOnClickListener(v -> {
                 sheet.dismiss();
                 review(job);
-                return;
-            }
-            check.setEnabled(false);
-            message.setText("正在读取本次记录…");
-            io.execute(() -> {
-                String result;
-                try {
-                    long t = PrintRecords.hint(this, job);
-                    result = t == 0 ? "没有唯一匹配的记录" : "华为记录 "
-                            + new SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(new Date(t))
-                            + " · 无设备和实际页数，请核对实物";
-                } catch (Exception e) {
-                    result = "记录不可用，请核对实物";
-                }
-                String text = result;
-                main.post(() -> {
-                    check.setEnabled(true);
-                    message.setText(text);
-                });
             });
-        });
-        sheet.actions.addView(check);
+            sheet.actions.addView(check);
+        }
         TextView retry = ui.textButton("重试或换打印机");
         retry.setOnClickListener(v -> {
             sheet.dismiss();
@@ -2638,36 +2646,10 @@ public final class MainActivity extends Activity {
             finishJob(job, false, next, "");
         });
         sheet.actions.addView(discard);
-        sheet.show();
-    }
-
-    private void confirmOutput(PrintJobs.Job job) {
-        LinearLayout body = ui.column();
-        body.setPadding(ui.dp(22), 0, ui.dp(22), 0);
-        body.addView(ui.text(summary(job) + "\n" + job.title()
-                + "\n仅在亲自核实全部页数后确认。只选了部分页，请返回逐单标记。", 15, ui.onSurface, false));
-        EditText printer = new EditText(ui.context);
-        printer.setTextColor(ui.onSurface);
-        printer.setHintTextColor(ui.onSurfaceVariant);
-        printer.setHint("实际出纸设备（可选，例如仓库 X1）");
-        printer.setSingleLine();
-        printer.setTextSize(15);
-        printer.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(60)});
-        body.addView(printer);
-        Sheet sheet = sheet("确认本次出纸", body);
-        sheet.dialog.setOnCancelListener(d -> review(job));
-        TextView mark = ui.button("确认全部 " + job.pages + " 页已出纸", true);
-        mark.setOnClickListener(v -> {
-            sheet.dismiss();
-            finishJob(job, true, true, printer.getText().toString().trim());
-        });
-        sheet.actions.addView(mark);
-        TextView back = ui.textButton("返回核对");
-        back.setOnClickListener(v -> {
-            sheet.dismiss();
-            review(job);
-        });
-        sheet.actions.addView(back);
+        Window window = sheet.dialog.getWindow();
+        if (window != null) window.setSoftInputMode(
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                        | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         sheet.show();
     }
 
@@ -2710,8 +2692,12 @@ public final class MainActivity extends Activity {
                 main.post(() -> {
                     verifying = false;
                     if (isFinishing() || isDestroyed()) return;
-                    if (confirmed) toast("已确认 " + count + " 份"
-                            + (count < job.items.size() ? "，其余版本或状态已变化" : ""));
+                    if (confirmed) {
+                        toast(count == 0 ? "未写入：纸单版本或状态已变化"
+                                : "已确认 " + count + " 份出纸"
+                                + (count < job.items.size()
+                                ? "，其余 " + (job.items.size() - count) + " 份已变化未写入" : ""));
+                    }
                     if (advance && resumed && batch != null && batch.index + 1 < batch.papers.size()) {
                         batch.index++;
                         launchNext();
@@ -3081,8 +3067,8 @@ public final class MainActivity extends Activity {
                 });
         addCopiesSetting(body);
         body.addView(guideOption(this::updateSelection), new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-        addSettingCard(body, R.drawable.ic_check, "出纸核对", "核实设备与全部页数后再确认",
-                "华为历史仅供参考，按需读取 · 版本 " + versionName(), null, null);
+        addSettingCard(body, R.drawable.ic_check, "出纸核对", "亲自核实全部页数后再确认",
+                "不自动识别出纸；确认后写入已打印 · 版本 " + versionName(), null, null);
         addSettingCard(body, R.drawable.ic_refresh, "待核对任务",
                 pendingJobs.size() + " 个 · 私有快照保留 48 小时",
                 pendingJobs.isEmpty() ? "当前没有等待核对的任务"
