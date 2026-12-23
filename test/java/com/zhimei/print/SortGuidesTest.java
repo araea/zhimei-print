@@ -21,10 +21,11 @@ public final class SortGuidesTest {
             tail.append(dir, Collections.emptyList(), k -> { throw new AssertionError(); }, inputs, copies);
             tail.append(dir, keys, k -> { calls.add(k); return pdf; }, inputs, copies);
             if (!calls.equals(Arrays.asList(String.join(",", keys.subList(0, 64)), "1"))
-                    || !copies.equals(Arrays.asList(3, 1, 1, 1))
-                    || inputs.size() != 4 || !inputs.get(3).isFile()) throw new AssertionError();
+                    || !copies.equals(Arrays.asList(1, 1, 3, 1))
+                    || inputs.size() != 4 || !inputs.get(0).isFile()
+                    || !inputs.get(1).isFile()) throw new AssertionError();
         }
-        if (inputs.get(2).exists() || inputs.get(3).exists()) throw new AssertionError("未清理");
+        if (inputs.get(0).exists() || inputs.get(1).exists()) throw new AssertionError("未清理");
         for (List<String> bad : Arrays.asList(Arrays.asList("a", "a"), Arrays.asList("a/b"),
                 Arrays.asList(""), Arrays.asList("1,2"))) {
             try (SortGuides tail = new SortGuides()) {

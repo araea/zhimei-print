@@ -7,7 +7,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 
-/** 只在合并时临时追加速查。速查不参与原单的份数、状态、留档成员或重试。 */
+/** 只在合并时临时把速查放到包首。速查不参与原单的份数、状态、留档成员或重试。 */
 final class SortGuides implements AutoCloseable {
     interface Fetch { byte[] read(String keys) throws IOException; }
 
@@ -16,6 +16,7 @@ final class SortGuides implements AutoCloseable {
     void append(File directory, List<String> keys, Fetch fetch,
                 List<File> inputs, List<Integer> copies) throws IOException {
         HashSet<String> seen = new HashSet<>();
+        List<File> added = new ArrayList<>();
         for (String key : keys) {
             if (key == null || !key.matches("[A-Za-z0-9]{1,48}|~PDO[A-Za-z0-9]{1,45}") || !seen.add(key))
                 throw new IOException("排序单编号缺失或重复，请刷新或关闭速查后打印原单");
@@ -33,8 +34,12 @@ final class SortGuides implements AutoCloseable {
             File guide = File.createTempFile("排序速查-", ".pdf", directory);
             temporary.add(guide);
             Files.write(guide.toPath(), bytes);
-            inputs.add(guide);
-            copies.add(1);
+            added.add(guide);
+        }
+        // 速查放在打印包最前面，打印界面可直接按页码范围选择是否印速查。
+        for (int i = 0; i < added.size(); i++) {
+            inputs.add(i, added.get(i));
+            copies.add(i, 1);
         }
     }
 

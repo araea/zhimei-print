@@ -2787,7 +2787,7 @@ public final class MainActivity extends Activity {
             mergeProgressBar.setProgress(done);
         }
         if (mergeProgressText != null) {
-            mergeProgressText.setText(name.startsWith("排序速查-") ? "正在将速查附到包尾…"
+            mergeProgressText.setText(name.startsWith("排序速查-") ? "正在将速查排到包首…"
                     : "正在合并 · " + name);
         }
     }
@@ -2880,7 +2880,7 @@ public final class MainActivity extends Activity {
         desc.setPadding(0, ui.dp(4), 0, 0);
         body.addView(desc);
         if (pack.manifest && pack.hasBoard()) {
-            String guideNote = pack.guideCount > 0 ? "包尾已有 " + pack.guideCount + " 份排序速查"
+            String guideNote = pack.guideCount > 0 ? "包首已有 " + pack.guideCount + " 份排序速查"
                     : "此包只含原单";
             body.addView(ui.text(guideNote + " · 整包按原样打印", 14, ui.primary, true));
         }
@@ -3276,7 +3276,7 @@ public final class MainActivity extends Activity {
         column.setBackground(ui.rounded(ui.surfaceContainer, 20));
         column.setPadding(ui.dp(14), ui.dp(4), ui.dp(14), ui.dp(12));
         android.widget.Switch toggle = new android.widget.Switch(this);
-        toggle.setText("包尾附排序速查");
+        toggle.setText("包首附排序速查");
         toggle.setTextSize(15);
         toggle.setTextColor(ui.onSurface);
         toggle.setMinHeight(ui.dp(48));
