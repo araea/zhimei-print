@@ -292,12 +292,6 @@ final class Paper {
         }
     }
 
-    String guideKey() {
-        if (!"board".equals(kind)) return null;
-        if (sourceId.matches("[A-Za-z0-9]{1,48}")) return sourceId;
-        return outbound.matches("PDO[A-Za-z0-9]{1,45}") ? "~" + outbound : "";
-    }
-
     boolean isDelivery() {
         return "delivery".equals(kind);
     }

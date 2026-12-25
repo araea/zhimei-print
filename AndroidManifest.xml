@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.zhimei.print"
-    android:versionCode="26"
-    android:versionName="3.11.0">
+    android:versionCode="27"
+    android:versionName="3.12.0">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
 
     <!-- 读 Download/知微纸单：Android 11 起 PDF 不在媒体权限范围内，必须用「所有文件访问」。
-         网络仅用于只读排序速查和版本检查，打印交给系统或智慧生活。 -->
+         网络仅用于版本检查，打印交给系统或智慧生活。 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"

@@ -39,6 +39,7 @@ final class PdfMerger {
     private static final long MAX_INPUT_BYTES = 64L * 1024 * 1024;
     private static final long MAX_OUTPUT_BYTES = 192L * 1024 * 1024;
     private static final int MAX_OBJECTS_PER_DOC = 200_000;
+    private static final byte[] SUMMARY_TEXT = "零件汇总".getBytes(StandardCharsets.UTF_16BE);
 
     private PdfMerger() {}
 
@@ -89,6 +90,15 @@ final class PdfMerger {
      */
     static Result merge(List<File> inputs, List<Integer> copiesPerInput, File output,
                         Progress progress) throws MergeException {
+        return merge(inputs, copiesPerInput, null, output, progress);
+    }
+
+    /**
+     * 每份输入可带自己的门号水印：只叠加在含「零件汇总」的页，原页矢量内容不变。
+     * 雾灯与看板件配送单传 null，其余按 4 / 11 / 21 号门。
+     */
+    static Result merge(List<File> inputs, List<Integer> copiesPerInput, List<String> doors,
+                        File output, Progress progress) throws MergeException {
         if (inputs == null || inputs.isEmpty()) {
             throw new MergeException("没有要合并的纸单");
         }
@@ -142,8 +152,13 @@ final class PdfMerger {
                         ? "合并后超过 " + MAX_PAGES + " 页（含打印份数），请减少份数或分批打印"
                         : "合并后超过 " + MAX_PAGES + " 页，请分批打印");
             }
+            String door = doors != null && index < doors.size() ? doors.get(index) : null;
+            Map<Integer, byte[]> overlays = null;
+            if (door != null && !door.isEmpty()) {
+                overlays = watermarkOverlays(doc, pages, door);
+            }
             try {
-                target.add(doc, pages, copies);
+                target.add(doc, pages, copies, null, overlays);
             } catch (MergeException error) {
                 throw new MergeException("复制页面失败 · " + input.getName() + "：" + error.getMessage(), error);
             }
@@ -225,6 +240,72 @@ final class PdfMerger {
         }
     }
 
+
+    // ------------------------------------------------------------------ 门号水印
+
+    /** 单份 PDF 输出水印副本；原始文件与缓存保持不变。份数、页数不变。 */
+    static byte[] applyWatermark(byte[] raw, String door) throws MergeException {
+        if (raw == null || door == null || door.isEmpty()) return raw;
+        Doc doc = Doc.parse(raw);
+        if (doc.encrypted) throw new MergeException("PDF 已加密，无法加水印");
+        List<Page> pages = doc.pages();
+        Map<Integer, byte[]> overlays = watermarkOverlays(doc, pages, door);
+        if (overlays == null || overlays.isEmpty()) return raw;
+        Target target = new Target();
+        target.add(doc, pages, 1, null, overlays);
+        return target.write();
+    }
+
+    private static Map<Integer, byte[]> watermarkOverlays(Doc doc, List<Page> pages, String door)
+            throws MergeException {
+        List<Page> hits = new ArrayList<>();
+        for (Page page : pages) {
+            try {
+                byte[] content = pageContent(doc, page);
+                if (content != null && containsSummary(content)) hits.add(page);
+            } catch (MergeException ignored) {
+                // 不支持的过滤器只影响识别，最后仍有末页兜底。
+            }
+        }
+        if (hits.isEmpty() && !pages.isEmpty()) hits.add(pages.get(pages.size() - 1));
+        Map<Integer, byte[]> overlays = new HashMap<>();
+        for (Page page : hits) {
+            double[] box = pageBox(doc, page);
+            byte[] content = DoorWatermark.content(door, box[0], box[1], box[2], box[3]);
+            if (content != null) overlays.put(page.objNum, content);
+        }
+        return overlays.isEmpty() ? null : overlays;
+    }
+
+    private static boolean containsSummary(byte[] content) {
+        if (contains(content, SUMMARY_TEXT)) return true;
+        // 兼容用十六进制字符串写 Unicode 的生成器。
+        String text = new String(content, StandardCharsets.ISO_8859_1).toLowerCase(Locale.ROOT);
+        return text.contains("96f64ef66c47603b");
+    }
+
+    private static double[] pageBox(Doc doc, Page page) {
+        try {
+            Obj resolved = doc.resolve(page.mediaBox);
+            if (resolved instanceof PArray && ((PArray) resolved).items.size() == 4) {
+                List<Obj> items = ((PArray) resolved).items;
+                double[] values = new double[4];
+                boolean valid = true;
+                for (int i = 0; i < 4; i++) {
+                    Obj item = doc.resolve(items.get(i));
+                    if (!(item instanceof PNumber)) { valid = false; break; }
+                    values[i] = ((PNumber) item).asDouble();
+                }
+                if (valid && values[2] > values[0] && values[3] > values[1]) {
+                    return new double[]{values[0], values[1],
+                            values[2] - values[0], values[3] - values[1]};
+                }
+            }
+        } catch (MergeException ignored) {
+            // 非法 MediaBox 退回 A4。
+        }
+        return new double[]{0, 0, 595.276, 841.89};
+    }
 
     // ------------------------------------------------------------------ 配送单补全
 
@@ -498,12 +579,26 @@ final class PdfMerger {
         }
 
         void add(Doc doc, List<Page> pages, int copies) throws MergeException {
-            add(doc, pages, copies, null);
+            add(doc, pages, copies, null, null);
         }
 
         void add(Doc doc, List<Page> pages, int copies,
                  Map<Integer, byte[]> contentOverrides) throws MergeException {
+            add(doc, pages, copies, contentOverrides, null);
+        }
+
+        void add(Doc doc, List<Page> pages, int copies,
+                 Map<Integer, byte[]> contentOverrides,
+                 Map<Integer, byte[]> overlays) throws MergeException {
             doc.memo.clear();
+            Map<Integer, Integer> overlayIds = new HashMap<>();
+            if (overlays != null) {
+                for (Map.Entry<Integer, byte[]> entry : overlays.entrySet()) {
+                    int streamId = alloc();
+                    objects.put(streamId, new PStream(new PDict(), entry.getValue()));
+                    overlayIds.put(entry.getKey(), streamId);
+                }
+            }
             // 每份纸单连续重复 copies 次：左后、左后、右后、右后。
             // memo 不按份清空，重复的那几份共用字体与图片，文件不会成倍变大。
             for (Page page : repeated(pages, copies)) {
@@ -524,15 +619,30 @@ final class PdfMerger {
                 out.put("Resources", copyOr(doc, page.resources, new PDict()));
                 byte[] override = contentOverrides == null ? null
                         : contentOverrides.get(page.objNum);
+                Obj contents;
                 if (override != null) {
                     int streamId = alloc();
                     objects.put(streamId, new PStream(new PDict(), override));
-                    out.put("Contents", new PRef(streamId));
+                    contents = new PRef(streamId);
                 } else if (page.contents != null) {
-                    out.put("Contents", copyOr(doc, page.contents, null));
+                    contents = copyOr(doc, page.contents, null);
                 } else {
-                    out.put("Contents", emptyStream());
+                    int streamId = alloc();
+                    objects.put(streamId, new PStream(new PDict(), new byte[0]));
+                    contents = new PRef(streamId);
                 }
+                Integer overlayId = overlayIds.get(page.objNum);
+                if (overlayId != null) {
+                    PArray combined = new PArray();
+                    if (contents instanceof PArray) {
+                        combined.items.addAll(((PArray) contents).items);
+                    } else {
+                        combined.items.add(contents);
+                    }
+                    combined.items.add(new PRef(overlayId));
+                    contents = combined;
+                }
+                out.put("Contents", contents);
                 if (page.group != null) {
                     out.put("Group", copyOr(doc, page.group, null));
                 }
@@ -794,6 +904,17 @@ final class PdfMerger {
             }
         }
 
+        double asDouble() throws MergeException {
+            try {
+                double value = Double.parseDouble(raw);
+                if (!Double.isFinite(value)) {
+                    throw new NumberFormatException();
+                }
+                return value;
+            } catch (Exception ignored) {
+                throw new MergeException("数字格式无效：" + raw);
+            }
+        }
     }
 
     private static final class PString implements Obj {

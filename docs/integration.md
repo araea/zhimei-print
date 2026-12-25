@@ -40,8 +40,7 @@ App 在纸单根目录写 `.zhimei-print-state.json`（不是 PDF 副本），�
 
 知微另写 `.zhimei-paper-index.json`（App 从不改它），按文件名收录
 `id / kind / supplier / part / seq / board / outbound / direction / created / summary`。
-知微 1.163 起提供单头 `id` 和包内附速查的单数 `guide_count`。旧纸单可用完整出库单号匹配。
-现场合并只为排序单向远天请求速查，每次最多 64 单。生成的速查只计入总页数，打印确认仍仅更新原单。
+知微 1.163 起提供单头 `id`。旧纸单可用完整出库单号匹配。打印包不再含速查页，也不再请求 `api/sort-guide`。
 重试复用任务 PDF，直接预览已生成的打印包不再追加。
 打印包清单 `packs[]` 另记 `pages` 与 `copies`（每份纸单排了几份，旧索引缺省为 1）。
 知微 1.139.1 起在索引根上写可选字段 `pdf_keep_days`（与知微配置的纸单保留天数一致，0 = 不自动清理）；

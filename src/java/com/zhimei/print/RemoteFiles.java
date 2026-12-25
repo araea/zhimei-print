@@ -9,16 +9,12 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
-/** 仅向固定的 HTTPS 节点读取排序速查和应用版本。绝不上传本地文件或状态。 */
+/** 仅向固定的 HTTPS 节点读取应用版本。绝不上传本地文件或状态。 */
 final class RemoteFiles {
     private static final String SITE = "https://120.26.241.127";
     private static final String RELEASES = SITE + "/zhimei-print/";
 
     private RemoteFiles() {}
-
-    static byte[] guides(String keys) throws IOException {
-        return read(SITE + "/yuantian/api/sort-guide/" + keys, 8 * 1024 * 1024);
-    }
 
     static String newer(int installed) throws Exception {
         JSONObject entry = new JSONObject(new String(read(RELEASES + "latest.json", 16384),
