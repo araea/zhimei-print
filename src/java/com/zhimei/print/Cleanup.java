@@ -27,8 +27,7 @@ final class Cleanup {
     }
 
     static boolean cleanablePaper(Paper paper, long now, Set<String> protectedPapers) {
-        return paper != null && paper.printed && !paper.manualUnprinted && paper.printedAt > 0
-                && paper.pinnedUntil <= now && !protectedPapers.contains(paper.name);
+        return BulkSelection.eligible(paper, now, protectedPapers);
     }
 
     static boolean cleanablePack(PrintPack pack, long now, Set<String> protectedPapers,

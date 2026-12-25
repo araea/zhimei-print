@@ -17,7 +17,7 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
 /**
  * 已打印页的文件夹行：同种类排序单折叠成一张卡；展开后子行缩进排列。
- * 清理多选模式下左侧变为勾选标记，整行勾选/取消本类，右侧箭头仍可展开。
+ * 多选模式下左侧变为勾选标记，整行勾选/取消本类，右侧箭头仍可展开。
  */
 final class PrintedFolderRow extends LinearLayout {
     private final M3 ui;
@@ -35,7 +35,7 @@ final class PrintedFolderRow extends LinearLayout {
     private int badgeKey = -1;
     private String boundKey;
     private boolean boundExpanded;
-    private boolean boundCleanup;
+    private boolean boundSelecting;
     private int boundSelectedState;
 
     PrintedFolderRow(M3 ui) {
@@ -54,10 +54,10 @@ final class PrintedFolderRow extends LinearLayout {
             @Override
             public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(host, info);
-                info.setClassName(boundCleanup
+                info.setClassName(boundSelecting
                         ? "android.widget.CheckBox" : "android.widget.Button");
-                info.setCheckable(boundCleanup);
-                info.setChecked(boundCleanup && boundSelectedState == 2);
+                info.setCheckable(boundSelecting);
+                info.setChecked(boundSelecting && boundSelectedState == 2);
             }
         });
         addView(card, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
@@ -116,35 +116,26 @@ final class PrintedFolderRow extends LinearLayout {
         card.addView(chevron, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
     }
 
-    void bind(PrintedFeed.Entry entry, boolean cleanupMode, int selected, int cleanable,
-              View.OnClickListener expand, View.OnClickListener select) {
+    void bind(PrintedFeed.Entry entry, boolean selecting, int selected, int cleanable,
+              View.OnClickListener expand, View.OnClickListener select,
+              View.OnLongClickListener longSelect) {
         boolean expanded = entry.expanded;
+        boolean sameKey = entry.folderKey.equals(boundKey);
+        int previousState = boundSelectedState;
         int selectedState = 0;
-        if (cleanupMode && cleanable > 0) {
+        if (selecting && cleanable > 0) {
             selectedState = selected >= cleanable ? 2 : selected > 0 ? 1 : 0;
         }
-        boundCleanup = cleanupMode;
+        boundSelecting = selecting;
         boundSelectedState = selectedState;
-        int bgKey = cleanupMode
+        int bgKey = selecting
                 ? (expanded ? 200 : 100) + selectedState * 10 + (cleanable > 0 ? 1 : 0)
                 : (expanded ? 2 : 1);
-        int bg;
-        if (cleanupMode) {
-            if (selectedState == 2) {
-                bg = ui.primaryContainer;
-            } else if (selectedState == 1) {
-                bg = ui.secondaryContainer;
-            } else {
-                bg = ui.surfaceLow;
-            }
-        } else {
-            bg = expanded ? ui.primaryContainer : ui.surfaceLow;
-        }
         int top = expanded ? 20 : 18;
         int bottom = expanded ? 8 : 18;
         if (this.bgKey != bgKey) {
             this.bgKey = bgKey;
-            if (cleanupMode) {
+            if (selecting) {
                 if (selectedState == 2) {
                     card.setBackground(ui.ripple(ui.corners(ui.primaryContainer,
                             top, top, bottom, bottom), ui.onPrimaryContainer));
@@ -169,19 +160,19 @@ final class PrintedFolderRow extends LinearLayout {
         int badgeBg;
         int badgeFg;
         int chevronColor;
-        if (cleanupMode && selectedState == 2) {
+        if (selecting && selectedState == 2) {
             titleColor = ui.onPrimaryContainer;
             metaColor = M3.withAlpha(ui.onPrimaryContainer, 0.84f);
             badgeBg = ui.surfaceLow;
             badgeFg = ui.onPrimaryContainer;
             chevronColor = ui.onPrimaryContainer;
-        } else if (cleanupMode && selectedState == 1) {
+        } else if (selecting && selectedState == 1) {
             titleColor = ui.onSecondaryContainer;
             metaColor = M3.withAlpha(ui.onSecondaryContainer, 0.86f);
             badgeBg = ui.surfaceLow;
             badgeFg = ui.onSecondaryContainer;
             chevronColor = ui.onSecondaryContainer;
-        } else if (!cleanupMode && expanded) {
+        } else if (!selecting && expanded) {
             titleColor = ui.onPrimaryContainer;
             metaColor = M3.withAlpha(ui.onPrimaryContainer, 0.84f);
             badgeBg = ui.surfaceLow;
@@ -198,7 +189,9 @@ final class PrintedFolderRow extends LinearLayout {
         meta.setTextColor(metaColor);
         title.setText(entry.folderTitle);
         meta.setText(entry.folderMeta);
-        badge.setText(entry.folderCount + " 份");
+        badge.setText(selecting && selected > 0 && selected < entry.folderCount
+                ? selected + "/" + entry.folderCount + " 份"
+                : entry.folderCount + " 份");
         int nextBadgeKey = badgeBg;
         if (badgeKey != nextBadgeKey) {
             badgeKey = nextBadgeKey;
@@ -207,7 +200,7 @@ final class PrintedFolderRow extends LinearLayout {
         badge.setTextColor(badgeFg);
         chevron.setImageTintList(ColorStateList.valueOf(chevronColor));
 
-        if (cleanupMode) {
+        if (selecting) {
             folderIcon.setVisibility(GONE);
             marker.setVisibility(VISIBLE);
             int nextMarker = cleanable <= 0 ? -1
@@ -229,6 +222,10 @@ final class PrintedFolderRow extends LinearLayout {
                             nextMarker < 0 ? ui.outlineVariant : ui.outline, 1.5f));
                 }
             }
+            if (sameKey && selectedState > previousState && selectedState > 0
+                    && ValueAnimator.areAnimatorsEnabled()) {
+                ui.pop(marker);
+            }
         } else {
             marker.setVisibility(GONE);
             folderIcon.setVisibility(VISIBLE);
@@ -242,9 +239,8 @@ final class PrintedFolderRow extends LinearLayout {
         }
 
         // 箭头：同一文件夹展开/收起时旋转；复用到其他文件夹时立即定位。
-        boolean same = entry.folderKey.equals(boundKey);
         float target = expanded ? 90f : 0f;
-        if (same && boundExpanded != expanded
+        if (sameKey && boundExpanded != expanded
                 && ValueAnimator.areAnimatorsEnabled()) {
             chevron.animate().cancel();
             chevron.animate().rotation(target).setDuration(190)
@@ -256,20 +252,21 @@ final class PrintedFolderRow extends LinearLayout {
         boundKey = entry.folderKey;
         boundExpanded = expanded;
 
-        if (cleanupMode) {
+        if (selecting) {
             chevron.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
             chevron.setFocusable(true);
             chevron.setContentDescription((expanded ? "收起 " : "展开 ")
                     + entry.folderTitle + " 文件夹");
             card.setContentDescription(entry.folderSpoken
                     + (expanded ? "，已展开" : "，已收起")
-                    + (cleanable <= 0 ? "，暂不可清理"
-                    : "，已选 " + selected + " 份，点按"
+                    + (cleanable <= 0 ? "，暂不可选择"
+                    : "，已选 " + selected + " 份，共 " + entry.folderCount + " 份，点按"
                     + (selectedState == 2 ? "取消全选本类" : "全选本类")));
             card.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 select.onClick(v);
             });
+            card.setOnLongClickListener(null);
             chevron.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 expand.onClick(v);
@@ -284,6 +281,7 @@ final class PrintedFolderRow extends LinearLayout {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 expand.onClick(v);
             });
+            card.setOnLongClickListener(longSelect);
             chevron.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 expand.onClick(v);

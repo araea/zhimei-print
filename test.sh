@@ -12,6 +12,7 @@ javac --release 17 -encoding UTF-8 -d "$OUT" \
     src/java/com/zhimei/print/PdfMerger.java \
     src/java/com/zhimei/print/SortGuides.java \
     test/java/com/zhimei/print/SortGuidesTest.java \
+    src/java/com/zhimei/print/BulkSelection.java \
     src/java/com/zhimei/print/PrintedFeed.java \
     src/java/com/zhimei/print/PrintDigest.java \
     src/java/com/zhimei/print/PrintVersion.java \

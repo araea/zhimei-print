@@ -23,6 +23,7 @@ public final class ShiftAndFeedTest {
         testShiftLabels();
         testFeedGroupingAndExpansion();
         testSearchShapeAndSingleRow();
+        testBulkSelectionModel();
         System.out.println("OK " + checks + " checks");
     }
 
@@ -215,6 +216,63 @@ public final class ShiftAndFeedTest {
         List<PrintedFeed.Entry> closed = PrintedFeed.build(papers, true,
                 Collections.emptySet(), collapsed, now);
         eq("search can collapse folder", false, closed.get(1).expanded);
+    }
+
+    private static void testBulkSelectionModel() throws Exception {
+        Path dir = Files.createTempDirectory("zhimei-bulk-test");
+        List<Paper> folder = new ArrayList<>();
+        folder.add(paper(dir, "美辰-雾灯-第7序-看板RLN261218851044-出库单PDO1261218005104.pdf",
+                2026, 12, 18, 8, 21, "board", "美辰", "雾灯", 7, "左前",
+                "RLN261218851044", "PDO1261218005104"));
+        folder.add(paper(dir, "美辰-雾灯-第8序-看板RLN261218852036-出库单PDO1261218005721.pdf",
+                2026, 12, 18, 8, 51, "board", "美辰", "雾灯", 8, "右前",
+                "RLN261218852036", "PDO1261218005721"));
+        folder.add(paper(dir, "美辰-雾灯-第11序-看板RLN261218858124-出库单PDO1261218009384.pdf",
+                2026, 12, 18, 12, 59, "board", "美辰", "雾灯", 11, "",
+                "RLN261218858124", "PDO1261218009384"));
+        for (Paper p : folder) {
+            p.printed = true;
+            p.printedAt = p.sortTime();
+        }
+        long now = millis(2026, 12, 18, 13, 0);
+        Set<String> selected = new HashSet<>();
+        Set<String> none = Collections.emptySet();
+        eq("empty folder state", 0, BulkSelection.folderState(folder, selected, now, none));
+        eq("no folders selected", 0, BulkSelection.folderCount(selected,
+                java.util.Map.of(folder.get(0).name, "k", folder.get(1).name, "k")));
+
+        BulkSelection.toggleFolder(folder, selected, now, none);
+        eq("toggle folder selects all eligible", 3, selected.size());
+        eq("full folder state", 2, BulkSelection.folderState(folder, selected, now, none));
+
+        folder.get(2).pinnedUntil = now + 60_000L;
+        eq("pinned member excluded", 2, BulkSelection.eligiblePapers(folder, now,
+                Collections.emptySet()).size());
+        folder.get(2).pinnedUntil = 0;
+        Set<String> protectedPapers = new HashSet<>();
+        protectedPapers.add(folder.get(2).name);
+        eq("protected member excluded", 2, BulkSelection.eligiblePapers(folder, now,
+                protectedPapers).size());
+        selected.clear();
+        selected.add(folder.get(0).name);
+        eq("partial state with protected member", 1,
+                BulkSelection.folderState(folder, selected, now, protectedPapers));
+        BulkSelection.toggleFolder(folder, selected, now, protectedPapers);
+        eq("toggle partial selects all eligible", 2, selected.size());
+        assertTrue("protected member not selected", !selected.contains(folder.get(2).name));
+        BulkSelection.toggleFolder(folder, selected, now, protectedPapers);
+        eq("toggle full clears eligible", 0, selected.size());
+        assertTrue("protected member remains untouched", !selected.contains(folder.get(2).name));
+        selected.add(folder.get(0).name);
+        selected.add(folder.get(2).name);
+        java.util.Map<String, String> folderOfPaper = new java.util.HashMap<>();
+        folderOfPaper.put(folder.get(0).name, "a");
+        folderOfPaper.put(folder.get(2).name, "a");
+        folderOfPaper.put(folder.get(1).name, "b");
+        eq("distinct selected folders", 1, BulkSelection.folderCount(selected, folderOfPaper));
+        selected.add(folder.get(1).name);
+        eq("two distinct selected folders", 2,
+                BulkSelection.folderCount(selected, folderOfPaper));
     }
 
     private static Paper paper(Path dir, String name, int y, int m, int d, int hh, int mm,

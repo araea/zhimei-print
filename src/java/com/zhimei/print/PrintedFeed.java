@@ -197,7 +197,7 @@ final class PrintedFeed {
         return units;
     }
 
-    private static boolean folderable(Paper paper) {
+    static boolean folderable(Paper paper) {
         return !paper.isDelivery()
                 && (!paper.supplier.isEmpty() || !paper.part.isEmpty());
     }

@@ -105,10 +105,14 @@ public final class MainActivity extends Activity {
     private LinearLayout searchField;
     private TextView findPending;
     private boolean findingPending;
-    private TextView cleanupAction;
-    private boolean cleanupSelecting;
-    private final Set<String> cleanupPapers = new HashSet<>();
-    private final Set<String> cleanupPacks = new HashSet<>();
+    private TextView bulkAction;
+    private boolean bulkSelecting;
+    private final Set<String> bulkPapers = new HashSet<>();
+    private final Set<String> bulkPacks = new HashSet<>();
+    /** 已打印纸单 → 所属折叠文件夹键；随快照缓存，用于多选摘要显示涉及文件夹数。 */
+    private final Map<String, String> printedFolderOfPaper = new HashMap<>();
+    private PaperStore.Snapshot folderIndexSnapshot;
+    private boolean marking;
     private final Set<String> protectedPaperNames = new HashSet<>();
     private final Set<String> protectedPackNames = new HashSet<>();
     /** 已打印页文件夹展开状态；按「班次开始时间|类型键」记忆，重扫与换页不丢。 */
@@ -285,8 +289,8 @@ public final class MainActivity extends Activity {
             stopQueue();
             return;
         }
-        if (cleanupSelecting) {
-            exitCleanupSelection();
+        if (bulkSelecting) {
+            exitBulkSelection();
             return;
         }
         if (tab == TAB_UNPRINTED && findingPending) {
@@ -385,13 +389,13 @@ public final class MainActivity extends Activity {
             }
         });
         listSection.addView(findPending);
-        cleanupAction = ui.textButton("选择清理");
-        cleanupAction.setPadding(ui.dp(8), 0, ui.dp(6), 0);
-        ui.startIcon(cleanupAction, R.drawable.ic_clean, ui.primary);
-        cleanupAction.setContentDescription("选择要清理的已打印纸单或打印包");
-        cleanupAction.setOnClickListener(v -> toggleCleanupSelection());
-        cleanupAction.setVisibility(View.GONE);
-        listSection.addView(cleanupAction);
+        bulkAction = ui.textButton("多选");
+        bulkAction.setPadding(ui.dp(8), 0, ui.dp(6), 0);
+        ui.startIcon(bulkAction, R.drawable.ic_select_all, ui.primary);
+        bulkAction.setContentDescription("多选已打印纸单或打印包");
+        bulkAction.setOnClickListener(v -> toggleBulkSelection());
+        bulkAction.setVisibility(View.GONE);
+        listSection.addView(bulkAction);
         page.addView(listSection, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
         FrameLayout contentHost = new FrameLayout(this);
@@ -708,8 +712,7 @@ public final class MainActivity extends Activity {
         selection.setMaxLines(ui.largeType() ? 3 : 2);
         selection.setEllipsize(TextUtils.TruncateAt.END);
         selection.setOnClickListener(view -> {
-            if (cleanupSelecting) confirmCleanupSelected();
-            else showQueueSheet();
+            if (!bulkSelecting) showQueueSheet();
         });
         bottomOuter.addView(selection);
         LinearLayout bar = ui.row();
@@ -718,7 +721,7 @@ public final class MainActivity extends Activity {
         selectAll.setBackground(ui.ripple(ui.surfaceContainer, 24, ui.primary));
         selectAll.setPadding(ui.dp(8), 0, ui.dp(8), 0);
         selectAll.setOnClickListener(view -> {
-            if (cleanupSelecting) toggleCleanupSelectAll();
+            if (bulkSelecting) toggleBulkSelectAll();
             else toggleSelectAll();
         });
         bar.addView(selectAll);
@@ -727,19 +730,19 @@ public final class MainActivity extends Activity {
         markSelected.setPadding(ui.dp(4), 0, ui.dp(4), 0);
         markSelected.setContentDescription("标记所选纸单为已打印，不会出纸");
         markSelected.setOnClickListener(view -> {
-            if (cleanupSelecting) exitCleanupSelection();
-            else confirmMarkSelected();
+            if (bulkSelecting) {
+                if (tab == TAB_PRINTED) confirmBulkCleanup();
+            } else {
+                confirmMarkSelected();
+            }
         });
         bar.addView(markSelected, flex());
         print = ui.button("全部打印", true);
         print.setPadding(ui.dp(10), ui.dp(9), ui.dp(10), ui.dp(9));
         print.setOnClickListener(view -> {
-            if (cleanupSelecting) {
-                if (cleanupPapers.isEmpty() && cleanupPacks.isEmpty()) {
-                    toast("先选择要清理的项目");
-                } else {
-                    confirmCleanupSelected();
-                }
+            if (bulkSelecting) {
+                if (tab == TAB_PRINTED) confirmBulkUnprint();
+                else confirmBulkCleanup();
             } else if (batch != null) {
                 stopQueue();
             } else if (selected.isEmpty()) {
@@ -781,7 +784,7 @@ public final class MainActivity extends Activity {
     }
 
     private void scan(boolean loud) {
-        if (verifying || merging || launching || previewJob != null || cleaning) {
+        if (verifying || merging || launching || previewJob != null || cleaning || marking) {
             return;
         }
         if (!PaperStore.storageAllowed(this)) {
@@ -838,8 +841,8 @@ public final class MainActivity extends Activity {
                 } else {
                     snapshot = null;
                     selected.clear();
-                    cleanupPapers.clear();
-                    cleanupPacks.clear();
+                    bulkPapers.clear();
+                    bulkPacks.clear();
                 }
                 if (loud && finalError != null) {
                     toast(finalError);
@@ -889,7 +892,7 @@ public final class MainActivity extends Activity {
             }
             selected.retainAll(names);
         }
-        if (!cleanupPapers.isEmpty() || !cleanupPacks.isEmpty()) {
+        if (!bulkPapers.isEmpty() || !bulkPacks.isEmpty()) {
             Set<String> papers = new HashSet<>();
             Set<String> packs = new HashSet<>();
             if (snapshot != null) {
@@ -906,8 +909,8 @@ public final class MainActivity extends Activity {
                     }
                 }
             }
-            cleanupPapers.retainAll(papers);
-            cleanupPacks.retainAll(packs);
+            bulkPapers.retainAll(papers);
+            bulkPacks.retainAll(packs);
         }
     }
 
@@ -1005,14 +1008,15 @@ public final class MainActivity extends Activity {
             jobBanner.setVisibility(View.GONE);
         }
 
-        boolean cleanupTab = tab == TAB_PRINTED && printedCount > 0
+        boolean bulkTab = tab == TAB_PRINTED && printedCount > 0
                 || tab == TAB_PACKS && packCount > 0;
-        if (cleanupSelecting && !cleanupTab) cleanupSelecting = false;
-        cleanupAction.setVisibility(cleanupTab ? View.VISIBLE : View.GONE);
-        cleanupAction.setText(cleanupSelecting ? (ui.largeType() ? "完成" : "完成选择")
-                : (ui.largeType() ? "清理" : "选择清理"));
-        cleanupAction.setContentDescription(cleanupSelecting ? "退出清理选择"
-                : "进入多选清理");
+        if (bulkSelecting && !bulkTab) bulkSelecting = false;
+        bulkAction.setVisibility(bulkTab ? View.VISIBLE : View.GONE);
+        bulkAction.setText(bulkSelecting ? "完成" : "多选");
+        ui.startIcon(bulkAction, bulkSelecting ? R.drawable.ic_check : R.drawable.ic_select_all,
+                ui.primary);
+        bulkAction.setContentDescription(bulkSelecting ? "退出多选"
+                : tab == TAB_PACKS ? "多选打印包" : "多选已打印纸单");
         syncSearch();
 
         refreshList();
@@ -1076,8 +1080,8 @@ public final class MainActivity extends Activity {
     private void setTab(int next) {
         hideSearchKeyboard();
         rememberPosition();
-        if (next != tab && cleanupSelecting) {
-            exitCleanupSelection();
+        if (next != tab && bulkSelecting) {
+            exitBulkSelection();
         }
         if (next == tab) positions[next] = offsets[next] = 0;
         tab = next;
@@ -1132,7 +1136,28 @@ public final class MainActivity extends Activity {
     }
 
     /** 一次构建班次 → 文件夹 → 行的扁平模型，滚动时不再重复分组。 */
+    private void ensurePrintedFolderIndex() {
+        if (folderIndexSnapshot == snapshot) return;
+        folderIndexSnapshot = snapshot;
+        printedFolderOfPaper.clear();
+        if (snapshot == null) return;
+        Map<String, Integer> counts = new HashMap<>();
+        for (Paper paper : snapshot.printed) {
+            if (!PrintedFeed.folderable(paper)) continue;
+            String key = paper.shiftStart + "|" + paper.sortGroup;
+            Integer count = counts.get(key);
+            counts.put(key, count == null ? 1 : count + 1);
+        }
+        for (Paper paper : snapshot.printed) {
+            if (!PrintedFeed.folderable(paper)) continue;
+            String key = paper.shiftStart + "|" + paper.sortGroup;
+            Integer count = counts.get(key);
+            if (count != null && count >= 2) printedFolderOfPaper.put(paper.name, key);
+        }
+    }
+
     private void rebuildPrintedFeed() {
+        ensurePrintedFolderIndex();
         if (tab != TAB_PRINTED || snapshot == null) {
             printedFeed = Collections.emptyList();
             printedOverview = "";
@@ -1155,7 +1180,7 @@ public final class MainActivity extends Activity {
         if (ui.largeType()) {
             printedOverview = shifts + " 班次 · " + source.size() + " 份";
         }
-        if (!cleanupSelecting) overview.setText(printedOverview);
+        if (!bulkSelecting) overview.setText(printedOverview);
     }
 
     private void togglePrintedFolder(PrintedFeed.Entry entry) {
@@ -1172,30 +1197,15 @@ public final class MainActivity extends Activity {
         adapter.notifyDataSetChanged();
     }
 
-    private void togglePrintedFolderCleanup(PrintedFeed.Entry entry) {
-        if (entry == null || !cleanupSelecting || blockedByBatch()) return;
+    private void togglePrintedFolderSelection(PrintedFeed.Entry entry) {
+        if (entry == null || !bulkSelecting || blockedByBatch()) return;
         long now = System.currentTimeMillis();
-        List<Paper> cleanable = new ArrayList<>();
-        for (Paper paper : entry.papers) {
-            if (Cleanup.cleanablePaper(paper, now, protectedPaperNames)) {
-                cleanable.add(paper);
-            }
-        }
-        if (cleanable.isEmpty()) {
-            toast("这项正在打印或已变化，暂不能清理");
+        if (BulkSelection.folderState(entry.papers, bulkPapers, now,
+                protectedPaperNames) < 0) {
+            toast("这项正在打印或已变化，暂不可选择");
             return;
         }
-        boolean all = true;
-        for (Paper paper : cleanable) {
-            if (!cleanupPapers.contains(paper.name)) {
-                all = false;
-                break;
-            }
-        }
-        for (Paper paper : cleanable) {
-            if (all) cleanupPapers.remove(paper.name);
-            else cleanupPapers.add(paper.name);
-        }
+        BulkSelection.toggleFolder(entry.papers, bulkPapers, now, protectedPaperNames);
         adapter.notifyDataSetChanged();
         updateSelection();
     }
@@ -1217,7 +1227,7 @@ public final class MainActivity extends Activity {
         findPending.setVisibility(!blank && tab == TAB_UNPRINTED && !findingPending
                 ? View.VISIBLE : View.GONE);
         if (blank || tab == TAB_UNPRINTED) {
-            cleanupAction.setVisibility(View.GONE);
+            bulkAction.setVisibility(View.GONE);
         }
         completeHome.setVisibility(complete ? View.VISIBLE : View.GONE);
         emptyScroll.setVisibility(complete ? View.GONE : View.VISIBLE);
@@ -1306,13 +1316,19 @@ public final class MainActivity extends Activity {
     }
 
     private void updateSelection() {
-        if (cleanupSelecting) {
-            updateCleanupSelection();
+        if (bulkSelecting) {
+            updateBulkSelection();
             return;
         }
         setPrintDanger(false);
+        print.setContentDescription(null);
+        markSelected.setText(ui.largeType() ? "标记" : "标记已打印");
+        markSelected.setContentDescription("标记所选纸单为已打印，不会出纸");
         markSelected.setTextColor(ui.onSurfaceVariant);
         markSelected.setBackground(ui.ripple(Color.TRANSPARENT, 24, ui.primary));
+        ui.focus(markSelected, ui.primary, 24);
+        markSelected.setEnabled(true);
+        markSelected.setAlpha(1f);
         int count = selected.size();
         selectionOrder.clear();
         Paper first = null;
@@ -1357,8 +1373,8 @@ public final class MainActivity extends Activity {
         selection.setContentDescription(!busy && count > 0
                 ? "已选 " + count + " 份，" + (hiddenCount > 0 ? "含结果外 " + hiddenCount + " 份，" : "")
                         + (first == null ? "" : "首份 " + first.queueLabel() + "，") + "查看打印顺序" : null);
-        print.setEnabled(!merging);
-        print.setAlpha(merging ? 0.5f : 1f);
+        print.setEnabled(!merging && !marking);
+        print.setAlpha(merging || marking ? 0.5f : 1f);
         if (merging) {
             selection.setText("正在合并为一份 PDF…");
             print.setText("正在合并");
@@ -1651,31 +1667,64 @@ public final class MainActivity extends Activity {
         updateSelection();
     }
 
-    // ------------------------------------------------------------------ 清理
+    // ------------------------------------------------------------------ 多选与清理
 
-    private void toggleCleanupSelection() {
-        if (cleanupSelecting) {
-            exitCleanupSelection();
+    private void toggleBulkSelection() {
+        if (bulkSelecting) {
+            exitBulkSelection();
             return;
         }
-        if (dotCleanupBlocked()) return;
+        if (bulkBlocked()) return;
         if (snapshot == null || tab != TAB_PRINTED && tab != TAB_PACKS) return;
-        cleanupPapers.clear();
-        cleanupPacks.clear();
-        cleanupSelecting = true;
+        bulkPapers.clear();
+        bulkPacks.clear();
+        bulkSelecting = true;
         updateHeader();
     }
 
-    private void enterCleanupSelection() {
+    private void enterBulkSelection() {
         if (snapshot == null || tab != TAB_PRINTED && tab != TAB_PACKS) return;
-        if (dotCleanupBlocked()) return;
-        cleanupPapers.clear();
-        cleanupPacks.clear();
-        cleanupSelecting = true;
+        if (bulkBlocked()) return;
+        bulkPapers.clear();
+        bulkPacks.clear();
+        bulkSelecting = true;
         updateHeader();
     }
 
-    private boolean dotCleanupBlocked() {
+    /** 已打印页长按纸单：直接进入多选并勾选这一份。 */
+    private void enterBulkSelectionWithPaper(Paper paper) {
+        if (bulkSelecting || tab != TAB_PRINTED || snapshot == null || paper == null) return;
+        long now = System.currentTimeMillis();
+        if (!BulkSelection.eligible(paper, now, protectedPaperNames)) {
+            toast("这项正在打印或已变化，暂不可选择");
+            return;
+        }
+        if (bulkBlocked()) return;
+        bulkPapers.clear();
+        bulkPacks.clear();
+        bulkPapers.add(paper.name);
+        bulkSelecting = true;
+        updateHeader();
+    }
+
+    /** 已打印页长按文件夹：进入多选并一次勾选整类可操作纸单。 */
+    private void enterBulkSelectionWithFolder(PrintedFeed.Entry entry) {
+        if (bulkSelecting || tab != TAB_PRINTED || snapshot == null || entry == null) return;
+        long now = System.currentTimeMillis();
+        if (BulkSelection.folderState(entry.papers, bulkPapers, now,
+                protectedPaperNames) < 0) {
+            toast("这项正在打印或已变化，暂不可选择");
+            return;
+        }
+        if (bulkBlocked()) return;
+        bulkPapers.clear();
+        bulkPacks.clear();
+        BulkSelection.toggleFolder(entry.papers, bulkPapers, now, protectedPaperNames);
+        bulkSelecting = true;
+        updateHeader();
+    }
+
+    private boolean bulkBlocked() {
         if (cleaning) {
             toast("正在清理文件，请稍等");
             return true;
@@ -1688,11 +1737,11 @@ public final class MainActivity extends Activity {
         return false;
     }
 
-    private void exitCleanupSelection() {
-        if (!cleanupSelecting && cleanupPapers.isEmpty() && cleanupPacks.isEmpty()) return;
-        cleanupSelecting = false;
-        cleanupPapers.clear();
-        cleanupPacks.clear();
+    private void exitBulkSelection() {
+        if (!bulkSelecting && bulkPapers.isEmpty() && bulkPacks.isEmpty()) return;
+        bulkSelecting = false;
+        bulkPapers.clear();
+        bulkPacks.clear();
         updateHeader();
     }
 
@@ -1710,33 +1759,46 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void updateCleanupSelection() {
+    private void updateBulkSelection() {
         long now = System.currentTimeMillis();
         int count = 0;
-        long bytes = 0;
         int eligible = 0;
+        int folders = 0;
+        int outside = 0;
+        long bytes = 0;
         boolean all = true;
         if (snapshot != null) {
             if (tab == TAB_PRINTED) {
                 List<Paper> scope = matches != null ? matches : snapshot.printed;
                 for (Paper paper : scope) {
-                    if (!Cleanup.cleanablePaper(paper, now, protectedPaperNames)) continue;
+                    if (!BulkSelection.eligible(paper, now, protectedPaperNames)) continue;
                     eligible++;
-                    if (!cleanupPapers.contains(paper.name)) all = false;
+                    if (!bulkPapers.contains(paper.name)) all = false;
                 }
+                Set<String> selectedFolders = new HashSet<>();
                 for (Paper paper : snapshot.printed) {
-                    if (!cleanupPapers.contains(paper.name)
-                            || !Cleanup.cleanablePaper(paper, now, protectedPaperNames)) continue;
+                    if (!bulkPapers.contains(paper.name)
+                            || !BulkSelection.eligible(paper, now, protectedPaperNames)) continue;
                     count++;
                     bytes += paper.size;
+                    String folder = printedFolderOfPaper.get(paper.name);
+                    if (folder != null) selectedFolders.add(folder);
+                }
+                folders = selectedFolders.size();
+                if (matches != null) {
+                    int visible = 0;
+                    for (Paper paper : matches) {
+                        if (bulkPapers.contains(paper.name)) visible++;
+                    }
+                    outside = Math.max(0, count - visible);
                 }
             } else if (tab == TAB_PACKS) {
                 for (PrintPack pack : snapshot.packs) {
                     if (!Cleanup.cleanablePack(pack, now, protectedPaperNames,
                             protectedPackNames)) continue;
                     eligible++;
-                    if (!cleanupPacks.contains(pack.name)) all = false;
-                    if (cleanupPacks.contains(pack.name)) {
+                    if (!bulkPacks.contains(pack.name)) all = false;
+                    if (bulkPacks.contains(pack.name)) {
                         count++;
                         bytes += pack.size;
                     }
@@ -1744,46 +1806,216 @@ public final class MainActivity extends Activity {
             }
         }
         if (eligible == 0) all = false;
-        String unit = tab == TAB_PACKS ? "个打印包" : "份纸单";
         String size = Cleanup.bytesLabel(bytes);
-        overview.setText(count > 0
-                ? "已选 " + count + " 项 · 释放约 " + size
-                + (eligible > count ? " · 共 " + eligible + " 项可清理" : "")
-                : "点按多选 · 共 " + eligible + " " + unit + "可清理");
-
-        setPrintDanger(true);
-        bottomOuter.setVisibility(View.VISIBLE);
-        selection.setVisibility(View.VISIBLE);
-        selection.setClickable(count > 0);
-        selection.setFocusable(count > 0);
-        selection.setText(count > 0 ? "已选 " + count + " 项 · 预计释放 " + size
-                : (tab == TAB_PACKS ? "选择要清理的打印包" : "选择要清理的已打印纸单"));
-        if (count > 0) {
-            ui.endIcon(selection, R.drawable.ic_next, ui.error);
-        } else {
+        if (tab == TAB_PRINTED) {
+            overview.setText(count > 0
+                    ? "已选 " + count + " 份 · 预计释放 " + size
+                    + (eligible > count ? " · 共 " + eligible + " 份可选" : "")
+                    : "点按纸单或文件夹多选 · 共 " + eligible + " 份可选");
+            boolean enabled = count > 0 && !marking;
+            setPrintDanger(false);
+            bottomOuter.setVisibility(View.VISIBLE);
+            selection.setVisibility(View.VISIBLE);
+            selection.setClickable(false);
+            selection.setFocusable(false);
             selection.setCompoundDrawablesRelative(null, null, null, null);
+            StringBuilder summary = new StringBuilder();
+            if (count > 0) {
+                summary.append("已选 ").append(count).append(" 份");
+                if (folders > 0) summary.append(" · ").append(folders).append(" 个文件夹");
+                if (outside > 0) summary.append(" · 含结果外 ").append(outside);
+            } else {
+                summary.append("点按纸单或文件夹选择");
+            }
+            selection.setText(summary);
+            selection.setContentDescription(count > 0
+                    ? "已选 " + count + " 份"
+                    + (folders > 0 ? "，涉及 " + folders + " 个文件夹" : "")
+                    + (outside > 0 ? "，含查找结果外 " + outside + " 份" : "")
+                    + "，下方可标记未打印或清理"
+                    : "点按纸单或文件夹多选");
+            selectAll.setVisibility(eligible > 0 && !marking ? View.VISIBLE : View.GONE);
+            selectAll.setText(all ? (ui.largeType() ? "取消" : "取消全选") : "全选");
+            selectAll.setContentDescription(all ? "取消全选当前列表" : "全选当前列表可选纸单");
+            markSelected.setVisibility(View.VISIBLE);
+            markSelected.setText("清理");
+            markSelected.setContentDescription(count > 0
+                    ? "清理所选的 " + count + " 份纸单，需再次确认"
+                    : "先选择要清理的纸单");
+            markSelected.setTextColor(ui.error);
+            markSelected.setBackground(ui.ripple(ui.surfaceContainer, 24, ui.error));
+            ui.focus(markSelected, ui.error, 24);
+            markSelected.setEnabled(enabled);
+            markSelected.setAlpha(enabled ? 1f : 0.45f);
+            print.setEnabled(enabled);
+            print.setAlpha(enabled ? 1f : 0.45f);
+            print.setText(marking ? "更新中…" : "标记未打印");
+            print.setContentDescription(enabled
+                    ? "将所选的 " + count + " 份改回未打印，不删除文件"
+                    : "先选择要改回未打印的纸单");
+        } else {
+            overview.setText(count > 0
+                    ? "已选 " + count + " 项 · 释放约 " + size
+                    + (eligible > count ? " · 共 " + eligible + " 项可清理" : "")
+                    : "点按多选 · 共 " + eligible + " 个打印包可清理");
+            boolean enabled = count > 0 && !cleaning && !marking;
+            setPrintDanger(true);
+            bottomOuter.setVisibility(View.VISIBLE);
+            selection.setVisibility(View.VISIBLE);
+            selection.setClickable(false);
+            selection.setFocusable(false);
+            selection.setCompoundDrawablesRelative(null, null, null, null);
+            selection.setText(count > 0 ? "已选 " + count + " 个打印包 · 预计释放 " + size
+                    : "点按选择要清理的打印包");
+            selection.setContentDescription(count > 0
+                    ? "已选 " + count + " 个打印包，预计释放 " + size
+                    : "点按选择要清理的打印包");
+            selectAll.setVisibility(eligible > 0 && !cleaning && !marking
+                    ? View.VISIBLE : View.GONE);
+            selectAll.setText(all ? (ui.largeType() ? "取消" : "取消全选") : "全选");
+            selectAll.setContentDescription(all ? "取消全选当前列表"
+                    : "全选当前列表可清理打印包");
+            markSelected.setVisibility(View.GONE);
+            print.setEnabled(enabled);
+            print.setAlpha(enabled ? 1f : 0.45f);
+            print.setText(cleaning ? "正在清理…" : count > 0
+                    ? "清理所选" + (ui.largeType() ? "" : " " + count)
+                    : "清理所选");
+            print.setContentDescription(count > 0
+                    ? "清理所选的 " + count + " 个打印包，需再次确认"
+                    : "先选择要清理的打印包");
         }
-        selection.setContentDescription(count > 0
-                ? "已选 " + count + " 项，预计释放 " + size + "，点按确认清理"
-                : "选择要清理的项目");
-        selectAll.setVisibility(eligible > 0 ? View.VISIBLE : View.GONE);
-        selectAll.setText(all ? (ui.largeType() ? "取消" : "取消全选") : "全选");
-        selectAll.setContentDescription(all ? "取消全选当前列表" : "全选当前列表可清理项目");
-        markSelected.setVisibility(View.VISIBLE);
-        markSelected.setText("退出");
-        markSelected.setContentDescription("退出清理选择");
-        markSelected.setTextColor(ui.onSurfaceVariant);
-        markSelected.setBackground(ui.ripple(ui.surfaceContainer, 24, ui.primary));
-        print.setEnabled(count > 0);
-        print.setAlpha(count > 0 ? 1f : 0.5f);
-        print.setText(count > 0
-                ? "清理所选" + (ui.largeType() ? "" : " " + count)
-                : "清理所选");
-        print.setContentDescription(count > 0 ? "清理所选的 " + count + " 项，需再次确认"
-                : "先选择要清理的项目");
     }
 
-    private void toggleCleanupSelectAll() {
+    private void confirmBulkUnprint() {
+        if (bulkBlocked()) return;
+        if (snapshot == null) return;
+        long now = System.currentTimeMillis();
+        List<Paper> chosen = new ArrayList<>();
+        for (Paper paper : snapshot.printed) {
+            if (bulkPapers.contains(paper.name)
+                    && BulkSelection.eligible(paper, now, protectedPaperNames)) {
+                chosen.add(paper);
+            }
+        }
+        if (chosen.isEmpty()) {
+            toast("所选纸单已不可更改，已重新核对");
+            exitBulkSelection();
+            return;
+        }
+        Set<String> chosenNames = new HashSet<>();
+        for (Paper paper : chosen) chosenNames.add(paper.name);
+        int folders = BulkSelection.folderCount(chosenNames, printedFolderOfPaper);
+        showUnprintConfirm(chosen, folders);
+    }
+
+    private void showUnprintConfirm(List<Paper> chosen, int folders) {
+        LinearLayout body = ui.column();
+        body.setPadding(ui.dp(22), ui.dp(2), ui.dp(22), ui.dp(8));
+        TextView title = ui.text("将 " + chosen.size() + " 份改回未打印？", 20,
+                ui.onSurface, true);
+        body.addView(title);
+        TextView detail = ui.text("只改状态，不删除文件，也不会出纸。"
+                + (folders > 0 ? "涉及 " + folders + " 个文件夹，" : "")
+                + "这些纸单会回到「未打印」列表，所属打印包同步按未打印进度显示。",
+                14, ui.onSurfaceVariant, false);
+        detail.setLineSpacing(ui.dp(2), 1f);
+        detail.setPadding(0, ui.dp(9), 0, 0);
+        body.addView(detail);
+        appendUnprintPreview(body, chosen, 6);
+        Sheet sheet = sheet("标记未打印", body);
+        TextView confirm = ui.button("标记 " + chosen.size() + " 份为未打印", true);
+        confirm.setOnClickListener(v -> {
+            sheet.dismiss();
+            runMark(chosen, false, true);
+        });
+        TextView cancel = ui.textButton("取消");
+        cancel.setOnClickListener(v -> sheet.dismiss());
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.VERTICAL);
+        actions.addView(confirm);
+        actions.addView(cancel);
+        sheet.actions.addView(actions);
+        sheet.show();
+    }
+
+    private void appendUnprintPreview(LinearLayout parent, List<Paper> papers, int limit) {
+        if (papers.isEmpty()) return;
+        LinearLayout box = ui.column();
+        box.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
+        box.setBackground(ui.rounded(ui.surfaceContainer, 15));
+        int shown = 0;
+        for (Paper paper : papers) {
+            if (shown >= limit) break;
+            shown++;
+            String title = paper.title()
+                    + (paper.direction.isEmpty() ? "" : " · " + paper.direction);
+            box.addView(cleanupPreviewRow(paper.label, title, paper.sizeLabel()));
+        }
+        if (papers.size() > shown) {
+            TextView more = ui.text("另有 " + (papers.size() - shown) + " 份", 12,
+                    ui.onSurfaceVariant, true);
+            more.setPadding(ui.dp(2), ui.dp(6), 0, 0);
+            box.addView(more);
+        }
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                MATCH_PARENT, WRAP_CONTENT);
+        params.topMargin = ui.dp(9);
+        parent.addView(box, params);
+    }
+
+    /**
+     * 单份与批量共用的状态写入：改回未打印复用已有内容指纹，大批量也无需重读 PDF；
+     * 写入期间锁定交互，完成后重新扫描并退出多选。
+     */
+    private void runMark(List<Paper> papers, boolean printed, boolean clearBulk) {
+        if (marking || papers == null || papers.isEmpty()) return;
+        marking = true;
+        status.setText("正在更新打印状态…");
+        if (bulkSelecting) updateBulkSelection();
+        else updateSelection();
+        io.execute(() -> {
+            PaperStore.MarkResult result = null;
+            String error = null;
+            try {
+                result = PaperStore.setPrinted(papers, printed, "manual");
+            } catch (Exception e) {
+                error = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+            final PaperStore.MarkResult finalResult = result;
+            final String finalError = error;
+            main.post(() -> {
+                marking = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (finalError != null) {
+                    toast("状态写不进去：" + finalError);
+                    updateHeader();
+                    scan(true);
+                    return;
+                }
+                int marked = finalResult == null ? 0 : finalResult.marked;
+                int skipped = finalResult == null ? 0 : finalResult.skipped;
+                if (marked == 0) {
+                    toast(skipped > 0 ? "没有更改：纸单已变化，请重新扫描" : "没有更改");
+                } else {
+                    String message = printed
+                            ? "已标记 " + marked + " 份为已打印"
+                            : "已将 " + marked + " 份改回未打印";
+                    if (skipped > 0) message += "，跳过 " + skipped + " 份（已变化或不可读）";
+                    toast(message);
+                }
+                if (clearBulk) {
+                    bulkSelecting = false;
+                    bulkPapers.clear();
+                    bulkPacks.clear();
+                }
+                updateHeader();
+                scan(true);
+            });
+        });
+    }
+
+    private void toggleBulkSelectAll() {
         if (snapshot == null || blockedByBatch()) return;
         long now = System.currentTimeMillis();
         boolean all = true;
@@ -1793,48 +2025,48 @@ public final class MainActivity extends Activity {
             for (Paper paper : scope) {
                 if (!Cleanup.cleanablePaper(paper, now, protectedPaperNames)) continue;
                 eligible++;
-                if (!cleanupPapers.contains(paper.name)) all = false;
+                if (!bulkPapers.contains(paper.name)) all = false;
             }
             if (eligible == 0) return;
             for (Paper paper : scope) {
                 if (!Cleanup.cleanablePaper(paper, now, protectedPaperNames)) continue;
-                if (all) cleanupPapers.remove(paper.name);
-                else cleanupPapers.add(paper.name);
+                if (all) bulkPapers.remove(paper.name);
+                else bulkPapers.add(paper.name);
             }
         } else if (tab == TAB_PACKS) {
             for (PrintPack pack : snapshot.packs) {
                 if (!Cleanup.cleanablePack(pack, now, protectedPaperNames,
                         protectedPackNames)) continue;
                 eligible++;
-                if (!cleanupPacks.contains(pack.name)) all = false;
+                if (!bulkPacks.contains(pack.name)) all = false;
             }
             if (eligible == 0) return;
             for (PrintPack pack : snapshot.packs) {
                 if (!Cleanup.cleanablePack(pack, now, protectedPaperNames,
                         protectedPackNames)) continue;
-                if (all) cleanupPacks.remove(pack.name);
-                else cleanupPacks.add(pack.name);
+                if (all) bulkPacks.remove(pack.name);
+                else bulkPacks.add(pack.name);
             }
         }
         adapter.notifyDataSetChanged();
         updateSelection();
     }
 
-    private void confirmCleanupSelected() {
-        if (dotCleanupBlocked()) return;
+    private void confirmBulkCleanup() {
+        if (bulkBlocked()) return;
         long now = System.currentTimeMillis();
         List<Paper> papers = new ArrayList<>();
         List<PrintPack> packs = new ArrayList<>();
         if (tab == TAB_PRINTED && snapshot != null) {
             for (Paper paper : snapshot.printed) {
-                if (cleanupPapers.contains(paper.name)
+                if (bulkPapers.contains(paper.name)
                         && Cleanup.cleanablePaper(paper, now, protectedPaperNames)) {
                     papers.add(paper);
                 }
             }
         } else if (tab == TAB_PACKS && snapshot != null) {
             for (PrintPack pack : snapshot.packs) {
-                if (cleanupPacks.contains(pack.name)
+                if (bulkPacks.contains(pack.name)
                         && Cleanup.cleanablePack(pack, now, protectedPaperNames,
                         protectedPackNames)) {
                     packs.add(pack);
@@ -1843,14 +2075,14 @@ public final class MainActivity extends Activity {
         }
         if (papers.isEmpty() && packs.isEmpty()) {
             toast("所选项目已不可清理，已重新核对");
-            exitCleanupSelection();
+            exitBulkSelection();
             return;
         }
         showCleanupConfirm(papers, packs);
     }
 
     private void confirmAllCleanup() {
-        if (dotCleanupBlocked()) return;
+        if (bulkBlocked()) return;
         long now = System.currentTimeMillis();
         List<Paper> papers = Cleanup.papers(snapshot, 0, now, protectedPaperNames);
         List<PrintPack> packs = Cleanup.packs(snapshot, 0, now, protectedPaperNames,
@@ -1969,9 +2201,9 @@ public final class MainActivity extends Activity {
             main.post(() -> {
                 cleaning = false;
                 if (isFinishing() || isDestroyed()) return;
-                cleanupSelecting = false;
-                cleanupPapers.clear();
-                cleanupPacks.clear();
+                bulkSelecting = false;
+                bulkPapers.clear();
+                bulkPacks.clear();
                 if (finalError != null) {
                     toast("清理失败：" + finalError);
                     scan(true);
@@ -2138,7 +2370,7 @@ public final class MainActivity extends Activity {
             ui.segment(optionViews[i], localIndex[i], localCount[i], options[i] == days[0]);
         }
 
-        TextView selectLabel = ui.label("多选清理");
+        TextView selectLabel = ui.label("逐项多选");
         selectLabel.setPadding(ui.dp(2), ui.dp(14), 0, ui.dp(6));
         body.addView(selectLabel);
         LinearLayout pickRow = ui.row();
@@ -2148,7 +2380,7 @@ public final class MainActivity extends Activity {
         pickPapers.setOnClickListener(v -> {
             if (sheetRef[0] != null) sheetRef[0].dismiss();
             setTab(TAB_PRINTED);
-            enterCleanupSelection();
+            enterBulkSelection();
         });
         TextView pickPacks = ui.button("多选打印包", false);
         pickPacks.setTextSize(14);
@@ -2156,7 +2388,7 @@ public final class MainActivity extends Activity {
         pickPacks.setOnClickListener(v -> {
             if (sheetRef[0] != null) sheetRef[0].dismiss();
             setTab(TAB_PACKS);
-            enterCleanupSelection();
+            enterBulkSelection();
         });
         pickRow.addView(pickPapers, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
         LinearLayout.LayoutParams pickParams = new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f);
@@ -2224,20 +2456,7 @@ public final class MainActivity extends Activity {
         TextView confirm = ui.button("标记 " + chosen.size() + " 份为已打印", true);
         confirm.setOnClickListener(view -> {
             sheet.dismiss();
-            io.execute(() -> {
-                try {
-                    PaperStore.markAll(this, chosen, true, "manual");
-                    main.post(() -> {
-                        toast("已标记 " + chosen.size() + " 份为已打印");
-                        selected.clear();
-                        updateSelection();
-                        adapter.notifyDataSetChanged();
-                        scan(true);
-                    });
-                } catch (Exception error) {
-                    main.post(() -> toast("状态写不进去：" + error.getMessage()));
-                }
-            });
+            runMark(chosen, true, false);
         });
         TextView cancel = ui.textButton("取消");
         cancel.setOnClickListener(view -> sheet.dismiss());
@@ -2249,6 +2468,10 @@ public final class MainActivity extends Activity {
 
     /** 打印批次进行中时，列表里的选择与详情动作先让位，避免悄悄重排下一批。 */
     private boolean blockedByBatch() {
+        if (marking) {
+            toast("正在更新打印状态，请稍等");
+            return true;
+        }
         if (cleaning) {
             toast("正在清理文件，请稍等");
             return true;
@@ -2847,21 +3070,41 @@ public final class MainActivity extends Activity {
     }
 
     private void manualMarkPack(PrintPack pack) {
-        if (!ready()) return;
+        if (!ready() || marking) return;
+        List<Paper> current = members(pack);
+        marking = true;
+        status.setText("正在更新打印状态…");
         io.execute(() -> {
+            String error = null;
+            PaperStore.MarkResult result = null;
             try {
-                List<Paper> current = members(pack);
                 if (!PrintJobs.matches(pack.file, pack.mtime, pack.size)) {
                     throw new IllegalStateException("打印包已变化，请重新扫描");
                 }
-                PaperStore.markAll(this, current, true, "manual");
-                main.post(() -> {
-                    toast("已手动标记 " + current.size() + " 份");
-                    scan(true);
-                });
+                result = PaperStore.setPrinted(current, true, "manual");
             } catch (Exception e) {
-                main.post(() -> toast(e.getMessage()));
+                error = e.getMessage() == null ? e.toString() : e.getMessage();
             }
+            final String finalError = error;
+            final PaperStore.MarkResult finalResult = result;
+            main.post(() -> {
+                marking = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (finalError != null) {
+                    toast(finalError);
+                } else {
+                    int marked = finalResult == null ? 0 : finalResult.marked;
+                    int skipped = finalResult == null ? 0 : finalResult.skipped;
+                    if (marked == 0) {
+                        toast(skipped > 0 ? "没有更改：纸单已变化，请重新扫描" : "没有更改");
+                    } else {
+                        toast("已手动标记 " + marked + " 份"
+                                + (skipped > 0 ? "，跳过 " + skipped + " 份（已变化或不可读）" : ""));
+                    }
+                }
+                updateHeader();
+                scan(true);
+            });
         });
     }
 
@@ -3184,7 +3427,7 @@ public final class MainActivity extends Activity {
             TextView support = ui.text("可清理 " + Cleanup.countLabel(allPapers.size(),
                     allPacks.size()) + " · "
                     + Cleanup.bytesLabel(Cleanup.bytes(allPapers, allPacks))
-                    + "。也可在「已打印」或「打印包」页点「选择清理」逐项勾选。",
+                    + "。也可在「已打印」或「打印包」页点「多选」逐项勾选。",
                     12.5f, ui.onSurfaceVariant, false);
             support.setPadding(0, ui.dp(4), 0, 0);
             support.setLineSpacing(ui.dp(2), 1f);
@@ -3486,17 +3729,7 @@ public final class MainActivity extends Activity {
             mark.setOnClickListener(view -> {
                 if (blockedByBatch()) return;
                 sheet.dismiss();
-                io.execute(() -> {
-                    try {
-                        PaperStore.mark(this, paper, false, "manual");
-                        main.post(() -> {
-                            toast("已标记未打印");
-                            scan(true);
-                        });
-                    } catch (Exception error) {
-                        main.post(() -> toast("状态写不进去：" + error.getMessage()));
-                    }
-                });
+                runMark(Collections.singletonList(paper), false, false);
             });
             actions.addView(reprint);
             actions.addView(mark);
@@ -3511,17 +3744,7 @@ public final class MainActivity extends Activity {
             mark.setOnClickListener(view -> {
                 if (blockedByBatch()) return;
                 sheet.dismiss();
-                io.execute(() -> {
-                    try {
-                        PaperStore.mark(this, paper, true, "manual");
-                        main.post(() -> {
-                            toast("已标记已打印");
-                            scan(true);
-                        });
-                    } catch (Exception error) {
-                        main.post(() -> toast("状态写不进去：" + error.getMessage()));
-                    }
-                });
+                runMark(Collections.singletonList(paper), true, false);
             });
             actions.addView(printOne);
             actions.addView(mark);
@@ -3854,23 +4077,17 @@ public final class MainActivity extends Activity {
                     : new DocumentRow(ui, this::toggle, MainActivity.this::showPaperSheet,
                             MainActivity.this::showPackSheet, this::togglePack);
             Object item = getItem(position);
-            boolean cleanupMode = cleanupSelecting
-                    && (tab == TAB_PRINTED || tab == TAB_PACKS);
+            row.setLongSelect(null);
             long now = System.currentTimeMillis();
             if (item instanceof Paper paper) {
-                if (cleanupMode && tab == TAB_PRINTED) {
-                    boolean selectable = Cleanup.cleanablePaper(paper, now, protectedPaperNames);
-                    row.bindCleanup(paper, selectable, cleanupPapers.contains(paper.name));
-                } else {
-                    row.bind(paper, tab == TAB_UNPRINTED && !recent(),
-                            selectionOrder.get(paper.name), tab == TAB_PRINTED);
-                }
+                row.bind(paper, tab == TAB_UNPRINTED && !recent(),
+                        selectionOrder.get(paper.name), tab == TAB_PRINTED);
             } else {
                 PrintPack pack = (PrintPack) item;
-                if (cleanupMode && tab == TAB_PACKS) {
+                if (bulkSelecting && tab == TAB_PACKS) {
                     boolean selectable = Cleanup.cleanablePack(pack, now, protectedPaperNames,
                             protectedPackNames);
-                    row.bindCleanup(pack, selectable, cleanupPacks.contains(pack.name));
+                    row.bindCleanup(pack, selectable, bulkPacks.contains(pack.name));
                 } else {
                     row.bind(pack);
                 }
@@ -3892,27 +4109,33 @@ public final class MainActivity extends Activity {
                         ? (PrintedFolderRow) recycled : new PrintedFolderRow(ui);
                 int selected = 0;
                 int cleanable = 0;
-                if (cleanupSelecting) {
+                if (bulkSelecting) {
                     long now = System.currentTimeMillis();
                     for (Paper paper : entry.papers) {
                         if (!Cleanup.cleanablePaper(paper, now, protectedPaperNames)) continue;
                         cleanable++;
-                        if (cleanupPapers.contains(paper.name)) selected++;
+                        if (bulkPapers.contains(paper.name)) selected++;
                     }
                 }
-                row.bind(entry, cleanupSelecting, selected, cleanable,
+                row.bind(entry, bulkSelecting, selected, cleanable,
                         v -> togglePrintedFolder(entry),
-                        v -> togglePrintedFolderCleanup(entry));
+                        v -> togglePrintedFolderSelection(entry),
+                        v -> {
+                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                            enterBulkSelectionWithFolder(entry);
+                            return true;
+                        });
                 return row;
             }
             DocumentRow row = recycled instanceof DocumentRow ? (DocumentRow) recycled
                     : new DocumentRow(ui, this::toggle, MainActivity.this::showPaperSheet,
                             MainActivity.this::showPackSheet, this::togglePack);
             Paper paper = entry.paper;
-            if (cleanupSelecting) {
-                boolean selectable = Cleanup.cleanablePaper(paper, System.currentTimeMillis(),
+            row.setLongSelect(bulkSelecting ? null : () -> enterBulkSelectionWithPaper(paper));
+            if (bulkSelecting) {
+                boolean selectable = BulkSelection.eligible(paper, System.currentTimeMillis(),
                         protectedPaperNames);
-                row.bindCleanup(paper, selectable, cleanupPapers.contains(paper.name),
+                row.bindSelection(paper, selectable, bulkPapers.contains(paper.name),
                         entry.nested);
             } else if (entry.nested) {
                 row.bindFolderChild(paper);
@@ -3926,13 +4149,13 @@ public final class MainActivity extends Activity {
 
         private void toggle(Paper paper) {
             if (blockedByBatch()) return;
-            if (cleanupSelecting && tab == TAB_PRINTED) {
-                if (!Cleanup.cleanablePaper(paper, System.currentTimeMillis(),
+            if (bulkSelecting && tab == TAB_PRINTED) {
+                if (!BulkSelection.eligible(paper, System.currentTimeMillis(),
                         protectedPaperNames)) {
-                    toast("这项正在打印或已变化，暂不能清理");
+                    toast("这项正在打印或已变化，暂不可选择");
                     return;
                 }
-                if (!cleanupPapers.add(paper.name)) cleanupPapers.remove(paper.name);
+                if (!bulkPapers.add(paper.name)) bulkPapers.remove(paper.name);
                 notifyDataSetChanged();
                 updateSelection();
                 return;
@@ -3949,13 +4172,13 @@ public final class MainActivity extends Activity {
 
         private void togglePack(PrintPack pack) {
             if (blockedByBatch()) return;
-            if (!cleanupSelecting || tab != TAB_PACKS) return;
+            if (!bulkSelecting || tab != TAB_PACKS) return;
             if (!Cleanup.cleanablePack(pack, System.currentTimeMillis(), protectedPaperNames,
                     protectedPackNames)) {
                 toast("这项正在打印、未打印或已变化，暂不能清理");
                 return;
             }
-            if (!cleanupPacks.add(pack.name)) cleanupPacks.remove(pack.name);
+            if (!bulkPacks.add(pack.name)) bulkPacks.remove(pack.name);
             notifyDataSetChanged();
             updateSelection();
         }

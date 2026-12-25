@@ -1,5 +1,6 @@
 package com.zhimei.print;
 
+import android.animation.ValueAnimator;
 import android.graphics.Typeface;
 import android.text.SpannableString;
 import android.text.Spanned;
@@ -39,6 +40,7 @@ final class DocumentRow extends LinearLayout {
     private PrintPack pack;
     private boolean nested;
     private boolean selectable;
+    private Runnable longSelect;
     private Integer order;
     private boolean checkMode;
     private boolean marked;
@@ -140,6 +142,11 @@ final class DocumentRow extends LinearLayout {
             }
         });
         card.setOnLongClickListener(v -> {
+            if (!selectable && longSelect != null) {
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                longSelect.run();
+                return true;
+            }
             show.onClick(v);
             return true;
         });
@@ -180,16 +187,27 @@ final class DocumentRow extends LinearLayout {
         setOrder(null);
     }
 
-    /** 清理多选：用勾选标记而不是打印序号，避免和未打印页的打印顺序混淆。 */
-    void bindCleanup(Paper item, boolean selectable, boolean checked) {
-        bindCleanup(item, selectable, checked, false);
+    /** 已打印多选：用勾选标记而不是打印序号，避免和未打印页的打印顺序混淆。 */
+    void bindSelection(Paper item, boolean selectable, boolean checked) {
+        bindSelection(item, selectable, checked, false);
     }
 
-    void bindCleanup(Paper item, boolean selectable, boolean checked, boolean folderChild) {
+    void bindSelection(Paper item, boolean selectable, boolean checked, boolean folderChild) {
+        boolean sameItem = paper == item;
+        boolean wasChecked = marked;
         bindPaper(item, selectable, false, folderChild);
         checkMode = true;
         more.setVisibility(selectable ? GONE : VISIBLE);
         setCheck(selectable && checked);
+        if (sameItem && selectable && checked && !wasChecked
+                && ValueAnimator.areAnimatorsEnabled()) {
+            ui.pop(marker);
+        }
+    }
+
+    /** 已打印页长按直接进入多选并勾选当前项；其他状态保留长按看详情。 */
+    void setLongSelect(Runnable action) {
+        longSelect = action;
     }
 
     private void setNested(boolean value) {
@@ -385,7 +403,7 @@ final class DocumentRow extends LinearLayout {
         } else if (!checkMode) {
             card.setContentDescription(description);
         } else {
-            card.setContentDescription(description + (checked ? "，已选中待清理" : "，未选中"));
+            card.setContentDescription(description + (checked ? "，已选中" : "，未选中"));
         }
     }
 

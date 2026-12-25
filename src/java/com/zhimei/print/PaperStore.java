@@ -14,7 +14,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -353,34 +352,62 @@ final class PaperStore {
         return packs;
     }
 
-    static void mark(Context context, Paper paper, boolean printed, String source) throws Exception {
-        markAll(context, Collections.singletonList(paper), printed, source);
+    static final class MarkResult {
+        int marked;
+        int skipped;
+        final List<String> skippedNames = new ArrayList<>();
     }
 
-    static void markAll(Context context, List<Paper> papers, boolean printed, String source)
+    /**
+     * 一次原子写入一批人工状态。逐份核对扫描版本，已变化的跳过而不是拖累整批。
+     *
+     * <p>改回未打印时优先复用状态里同一版本的 SHA-256：扫描已经保证已打印记录
+     * 带指纹，批量撤销无需重新读完所有 PDF，上百份纸单也能瞬时完成。只有缺指纹
+     * 或状态版本对不上时才补算一次；改为已打印仍会按当前文件计算指纹。</p>
+     */
+    static MarkResult setPrinted(List<Paper> papers, boolean printed, String source)
             throws Exception {
+        MarkResult result = new MarkResult();
+        if (papers == null || papers.isEmpty()) return result;
         synchronized (LOCK) {
             JSONObject state = load(root());
             JSONObject files = ensureFiles(state);
             long now = System.currentTimeMillis();
-            for (Paper p : papers) {
-                if (!PrintJobs.matches(p.file, p.mtime, p.size)) {
-                    throw new IllegalStateException("纸单已变化，请重新扫描");
+            boolean dirty = false;
+            for (Paper paper : papers) {
+                if (paper == null || !PrintJobs.matches(paper.file, paper.mtime, paper.size)) {
+                    result.skipped++;
+                    if (paper != null) result.skippedNames.add(paper.name);
+                    continue;
                 }
-                String hash = PrintDigest.sha256(p.file);
-                if (!PrintJobs.matches(p.file, p.mtime, p.size)) {
-                    throw new IllegalStateException("纸单已变化，请重新扫描");
+                String hash = "";
+                if (!printed) {
+                    JSONObject existing = files.optJSONObject(paper.name);
+                    if (current(existing, paper.mtime, paper.size)) {
+                        hash = PrintVersion.savedHash(existing);
+                    }
+                }
+                if (hash.isEmpty()) {
+                    hash = digestQuietly(paper.file);
+                    if (hash == null || !PrintJobs.matches(paper.file, paper.mtime, paper.size)) {
+                        result.skipped++;
+                        result.skippedNames.add(paper.name);
+                        continue;
+                    }
                 }
                 // 人工改动清除旧任务所有权，晚到的旧任务不得撤销这次选择。
-                JSONObject entry = entryFor(p, now);
+                JSONObject entry = entryFor(paper, now);
                 entry.put(PrintVersion.SHA256, hash);
                 entry.put("printed_at", printed ? now : 0);
                 entry.put("manual_unprinted", !printed);
                 entry.put("source", source);
-                files.put(p.name, entry);
+                files.put(paper.name, entry);
+                result.marked++;
+                dirty = true;
             }
-            save(root(), state);
+            if (dirty) save(root(), state);
         }
+        return result;
     }
 
     /** 先保存本次任务的所有权。重打保留前一次确定的结果。 */
