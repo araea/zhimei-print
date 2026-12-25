@@ -633,13 +633,14 @@ final class PdfMerger {
                 }
                 Integer overlayId = overlayIds.get(page.objNum);
                 if (overlayId != null) {
+                    // 水印先画（页面底层），原页文字、表格与条码后画在最上层，不被遮挡。
                     PArray combined = new PArray();
+                    combined.items.add(new PRef(overlayId));
                     if (contents instanceof PArray) {
                         combined.items.addAll(((PArray) contents).items);
                     } else {
                         combined.items.add(contents);
                     }
-                    combined.items.add(new PRef(overlayId));
                     contents = combined;
                 }
                 out.put("Contents", contents);

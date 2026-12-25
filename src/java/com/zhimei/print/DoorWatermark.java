@@ -6,7 +6,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 打印 PDF 的「几号门」大字水印：只叠加浅灰矢量轮廓，不改原页内容、不栅格化。
+ * 打印 PDF 的「几号门」大字水印：深灰矢量轮廓画在原内容下方，不改原页内容、不栅格化。
  *
  * <p>叉车工按门号送料；雾灯不进本水印，轮眉后段 11 号门、前轮眉前段 21 号门，
  * 其余排序单 4 号门。字形轮廓来自 Noto Sans CJK SC Bold（SIL OFL 1.1）。</p>
@@ -59,8 +59,9 @@ final class DoorWatermark {
     }
 
     /**
-     * 生成一页的水印内容流：以页面中心旋转 32° 的浅灰大字，只含路径与填色，
-     * 不引用字体或额外资源，因此不会改变原 PDF 文字与条码的清晰度。
+     * 生成一页的水印内容流：以页面中心旋转 32° 的 0.55 深灰大字，只含路径与填色，
+     * 不引用字体或额外资源。水印画在原页内容流之前（底层），原文字与条码始终在最上层，
+     * 不会被水印遮挡。
      */
     static byte[] content(String door, double boxX, double boxY, double width, double height) {
         if (door == null || door.isEmpty() || width <= 0 || height <= 0) return null;
@@ -79,7 +80,7 @@ final class DoorWatermark {
         double cx = boxX + width / 2.0;
         double cy = boxY + height / 2.0;
         StringBuilder ops = new StringBuilder(4096);
-        ops.append("q\n0.84 g\n")
+        ops.append("q\n0.55 g\n")
                 .append(number(a)).append(' ').append(number(b)).append(' ')
                 .append(number(-b)).append(' ').append(number(a)).append(' ')
                 .append(number(cx)).append(' ').append(number(cy)).append(" cm\n");

@@ -22,11 +22,14 @@ public final class DoorWatermarkTest {
         if (DoorWatermark.content("4号门", 0, 0, 595, 842) == null) throw new AssertionError("水印内容为空");
         byte[] marked = PdfMerger.applyWatermark(blank, "21号门");
         if (marked == blank) throw new AssertionError("未叠加门号水印");
-        if (count(marked, "0.84 g") != 1) throw new AssertionError("水印页数不对");
-        if (!contains(marked, "/Contents [")) throw new AssertionError("水印应附加在原内容之后");
+        if (count(marked, "0.55 g") != 1) throw new AssertionError("水印页数不对");
+        if (!contains(marked, "/Contents [")) throw new AssertionError("水印应置于原内容之下");
+        Ps ps = parseContents(marked);
+        if (!ps.firstContents.contains("0.55 g")) throw new AssertionError("水印必须先画在原内容之前");
+        if (!ps.secondContents.contains("plain")) throw new AssertionError("原内容应画在水印之后");
         byte[] summary = summaryPdf();
         byte[] door = PdfMerger.applyWatermark(summary, "11号门");
-        if (count(door, "0.84 g") != 1) throw new AssertionError("汇总页未加水印");
+        if (count(door, "0.55 g") != 1) throw new AssertionError("汇总页未加水印");
         byte[] fog = PdfMerger.applyWatermark(summary, null);
         if (fog != summary) throw new AssertionError("空门号应保持原文件");
 
@@ -38,9 +41,32 @@ public final class DoorWatermarkTest {
                 Arrays.asList(a), Arrays.asList(2), Arrays.asList("4号门"), out, null);
         if (result.pages != 2) throw new AssertionError("pages=" + result.pages);
         byte[] merged = Files.readAllBytes(out.toPath());
-        if (count(merged, "0.84 g") != 1) throw new AssertionError("重复份应共用同一个水印流");
+        if (count(merged, "0.55 g") != 1) throw new AssertionError("重复份应共用同一个水印流");
         if (!contains(merged, "/MediaBox [0 0 595 842]")) throw new AssertionError("页面尺寸丢失");
         System.out.println("DoorWatermarkTest OK");
+    }
+
+    private static final class Ps {
+        String firstContents = "", secondContents = "";
+    }
+
+    private static Ps parseContents(byte[] pdf) {
+        String text = new String(pdf, StandardCharsets.ISO_8859_1);
+        java.util.regex.Matcher match = java.util.regex.Pattern
+                .compile("/Contents \\[(\\d+) 0 R (\\d+) 0 R\\]").matcher(text);
+        if (!match.find()) throw new AssertionError("缺少水印内容流数组");
+        Ps out = new Ps();
+        out.firstContents = streamText(text, match.group(1));
+        out.secondContents = streamText(text, match.group(2));
+        return out;
+    }
+
+    private static String streamText(String pdf, String id) {
+        java.util.regex.Matcher match = java.util.regex.Pattern
+                .compile("(?:^|\\n)" + id + " 0 obj\\n[\\s\\S]*?stream\\n([\\s\\S]*?)\\nendstream")
+                .matcher(pdf);
+        if (!match.find()) throw new AssertionError("缺少内容流 " + id);
+        return match.group(1);
     }
 
     private static byte[] summaryPdf() throws Exception {
