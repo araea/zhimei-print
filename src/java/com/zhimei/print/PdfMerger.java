@@ -72,6 +72,19 @@ final class PdfMerger {
         }
     }
 
+    /** 只读取页数，用于单页排序单自动两份；不重排、不改原文件。 */
+    static int pageCount(File input) throws MergeException {
+        if (input == null || !input.isFile()) {
+            throw new MergeException("纸单不存在：" + (input == null ? "" : input.getName()));
+        }
+        if (input.length() > MAX_INPUT_BYTES) {
+            throw new MergeException("单份 PDF 太大：" + input.getName());
+        }
+        Doc doc = Doc.parse(read(input));
+        if (doc.encrypted) throw new MergeException("PDF 已加密，无法读取页数：" + input.getName());
+        return doc.pages().size();
+    }
+
     static Result merge(List<File> inputs, File output, int copies, Progress progress)
             throws MergeException {
         if (copies < 1 || copies > MAX_COPIES) {

@@ -12,6 +12,7 @@ javac --release 17 -encoding UTF-8 -d "$OUT" \
     src/java/com/zhimei/print/PdfMerger.java \
     src/java/com/zhimei/print/DoorWatermark.java \
     test/java/com/zhimei/print/DoorWatermarkTest.java \
+    test/java/com/zhimei/print/PrintCopiesTest.java \
     src/java/com/zhimei/print/BulkSelection.java \
     src/java/com/zhimei/print/PrintedFeed.java \
     src/java/com/zhimei/print/PrintDigest.java \
@@ -21,3 +22,4 @@ javac --release 17 -encoding UTF-8 -d "$OUT" \
 java -cp "$OUT" com.zhimei.print.ShiftAndFeedTest
 java -cp "$OUT" com.zhimei.print.PrintIdentityTest
 java -cp "$OUT" com.zhimei.print.DoorWatermarkTest
+java -cp "$OUT" com.zhimei.print.PrintCopiesTest

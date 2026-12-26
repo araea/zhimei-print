@@ -182,12 +182,14 @@ final class PrintJobs {
 
     // 准备阶段失败只留下可清理的临时文件，禁止发送残缺文档。
     static Job prepare(Context c, List<Paper> papers, PrintPack pack, boolean system, int copies,
-                       PdfMerger.Progress progress) throws Exception {
+                       boolean singlePageTwo, PdfMerger.Progress progress) throws Exception {
         // 打印包已经是知微按份数排好的成品，原样出纸，不再重复放大。
         int requested = pack != null ? 1 : Math.max(1, Math.min(copies, PdfMerger.MAX_COPIES));
-        // 看板件配送单固定 1 份；多选排序单与配送单时任务记录排序单的份数。
+        // 看板件配送单固定 1 份；排序单按设置重复，单页排序单开启时至少 2 份。
         int effective = 1;
-        for (Paper p : papers) effective = Math.max(effective, p.copiesFor(requested));
+        for (Paper p : papers) {
+            effective = Math.max(effective, pack != null ? 1 : p.copiesFor(requested, singlePageTwo));
+        }
         Job job = new Job(system, effective);
         if (!dir(c).isDirectory() && !dir(c).mkdirs()) throw new IOException("无法建立任务目录");
         File out = job.file(c);
@@ -200,7 +202,7 @@ final class PrintJobs {
                 if (!seen.add(p.name)) throw new IOException("存在同名纸单，请先核对目录");
                 job.items.add(new Item(p));
                 inputs.add(p.file);
-                perInput.add(pack != null ? 1 : p.copiesFor(requested));
+                perInput.add(pack != null ? 1 : p.copiesFor(requested, singlePageTwo));
                 doors.add(pack != null ? null
                         : DoorWatermark.doorLabel(p.part, p.isDelivery()));
             }

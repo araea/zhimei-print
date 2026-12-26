@@ -32,6 +32,8 @@ final class PrintPack {
     final int pages;
     /** 知微合并时每份纸单排了几份。旧索引没有这项时按 1 算。 */
     final int copies;
+    /** 知微合并时是否开启「单页排序单两份」。 */
+    final boolean singlePageTwo;
     final List<Item> items;
     /** 索引里有清单；没有清单时只能打开打印，不能自动回写成员状态。 */
     final boolean manifest;
@@ -46,8 +48,8 @@ final class PrintPack {
     final long pinnedUntil;
     private String displayTime;
 
-    private PrintPack(File file, long created, int pages, int copies, List<Item> items,
-                      boolean manifest, long pinnedUntil) {
+    private PrintPack(File file, long created, int pages, int copies, boolean singlePageTwo,
+                      List<Item> items, boolean manifest, long pinnedUntil) {
         this.file = file;
         this.name = file.getName();
         this.path = DIR_NAME + "/" + name;
@@ -56,6 +58,7 @@ final class PrintPack {
         this.size = file.length();
         this.pages = pages;
         this.copies = copies < 1 || copies > PdfMerger.MAX_COPIES ? 1 : copies;
+        this.singlePageTwo = singlePageTwo;
         this.items = Collections.unmodifiableList(items);
         this.manifest = manifest;
         this.pinnedUntil = pinnedUntil;
@@ -96,11 +99,12 @@ final class PrintPack {
             if (mark != null) pinned = mark.optLong("pinned_until", 0);
         }
         if (meta == null) {
-            return new PrintPack(file, 0, 0, 1, new ArrayList<>(), false, pinned);
+            return new PrintPack(file, 0, 0, 1, false, new ArrayList<>(), false, pinned);
         }
         long created = meta.optLong("created", 0);
         int pages = meta.optInt("pages", 0);
         int copies = meta.optInt("copies", 1);
+        boolean singlePageTwo = meta.optBoolean("single_page_two", false);
         List<Item> items = new ArrayList<>();
         JSONArray array = meta.optJSONArray("items");
         java.util.Set<String> seen = new java.util.HashSet<>();
@@ -122,9 +126,9 @@ final class PrintPack {
         }
         if (array == null || items.size() != array.length() || pages <= 0
                 || !meta.optString("path").equals(DIR_NAME + "/" + file.getName())) {
-            return new PrintPack(file, created, 0, 1, new ArrayList<>(), false, pinned);
+            return new PrintPack(file, created, 0, 1, false, new ArrayList<>(), false, pinned);
         }
-        return new PrintPack(file, created, pages, copies,
+        return new PrintPack(file, created, pages, copies, singlePageTwo,
                 items, !items.isEmpty(), pinned);
     }
 
@@ -211,6 +215,8 @@ final class PrintPack {
         StringBuilder text = new StringBuilder(title());
         if (copies > 1) {
             text.append(" · 打印份数 ").append(copies);
+        } else if (singlePageTwo && hasBoard()) {
+            text.append(" · 单页排序单 2 份");
         }
         if (pages > 0) {
             text.append(" · ").append(pages).append(" 页");
@@ -226,6 +232,8 @@ final class PrintPack {
         StringBuilder text = new StringBuilder(title());
         if (copies > 1) {
             text.append("，打印份数 ").append(copies);
+        } else if (singlePageTwo && hasBoard()) {
+            text.append("，单页排序单自动两份");
         }
         if (pages > 0) {
             text.append("，共 ").append(pages).append(" 页");

@@ -83,6 +83,8 @@ final class Paper {
     boolean updatedAfterPrint;
     /** 上一次已打印版本的核实时间；没有旧打印记录时为 0。 */
     long previousPrintedAt;
+    /** 首次需要时读取的 PDF 页数；-1 未读，0 读取失败。 */
+    private int pageCount = -1;
 
     // 缓存跟随一次扫描产生的对象释放，避免跨版本或跨任务复用。
     private String searchText;
@@ -145,6 +147,7 @@ final class Paper {
         this.sortTime = source.sortTime;
         this.shiftStart = source.shiftStart;
         this.sortGroup = source.sortGroup;
+        this.pageCount = source.pageCount;
     }
 
     /** 复用扫描时已解析的文件名与索引字段，打印状态等可变字段保持全新。 */
@@ -296,12 +299,28 @@ final class Paper {
         return "delivery".equals(kind);
     }
 
+    /** 读取并缓存 PDF 页数；读取失败返回 0（不触发任何额外份数）。 */
+    int pages() {
+        if (pageCount < 0) {
+            try {
+                pageCount = PdfMerger.pageCount(file);
+            } catch (Exception ignored) {
+                pageCount = 0;
+            }
+        }
+        return pageCount;
+    }
+
     /**
-     * 这份纸单在合并打印里的实际份数：看板件配送单是随货标签，无论用户选几份
-     * 都只出 1 份；排序单按用户选的份数重复。
+     * 这份纸单在打印/合并里的实际份数：看板件配送单是随货标签，无论用户选几份
+     * 都只出 1 份；排序单按用户选的份数重复。开启「单页排序单两份」时，只有
+     * 1 页的排序单自动补到至少 2 份，多页排序单与已选 2 份以上不受影响。
      */
-    int copiesFor(int requested) {
-        return isDelivery() ? 1 : Math.max(1, requested);
+    int copiesFor(int requested, boolean singlePageTwo) {
+        if (isDelivery()) return 1;
+        int base = Math.max(1, Math.min(PdfMerger.MAX_COPIES, requested));
+        if (singlePageTwo && base < 2 && pages() == 1) return 2;
+        return base;
     }
 
     /** 打印状态、队列提示里用的短标题。 */

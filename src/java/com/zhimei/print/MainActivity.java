@@ -172,6 +172,8 @@ public final class MainActivity extends Activity {
     private boolean checkingUpdate;
     /** 打印份数：合并时每份纸单连续排几遍，1 表示只排一遍。 */
     private int printCopies = 1;
+    /** 单页排序单自动两份：排序单 PDF 只有一页时至少排 2 份。 */
+    private boolean singlePageTwo = true;
     private List<PrintJobs.Job> pendingJobs = new ArrayList<>();
 
     @Override
@@ -181,6 +183,7 @@ public final class MainActivity extends Activity {
         mergePreferred = getPreferences(MODE_PRIVATE).getBoolean("merge", true);
         printCopies = Math.max(1, Math.min(
                 getPreferences(MODE_PRIVATE).getInt("copies", 1), PdfMerger.MAX_COPIES));
+        singlePageTwo = getPreferences(MODE_PRIVATE).getBoolean("singlePageTwo", true);
         if (savedInstanceState != null) {
             tab = savedInstanceState.getInt("tab", TAB_UNPRINTED);
             queries[TAB_UNPRINTED] = savedInstanceState.getString("pendingQuery", "");
@@ -1336,7 +1339,7 @@ public final class MainActivity extends Activity {
             for (Paper paper : snapshot.unprinted) {
                 if (selected.contains(paper.name)) {
                     if (first == null) first = paper;
-                    effectiveCopies = Math.max(effectiveCopies, paper.copiesFor(printCopies));
+                    effectiveCopies = Math.max(effectiveCopies, paper.copiesFor(printCopies, singlePageTwo));
                     selectionOrder.put(paper.name, order++);
                     if (order > count) break;
                 }
@@ -1420,11 +1423,14 @@ public final class MainActivity extends Activity {
     }
 
     /** 份数改变时的一句说明：写清实际会怎么排，不让人对着数字猜。 */
-    private static String copiesHint(int copies) {
-        return copies > 1
+    private String copiesHint(int copies) {
+        String base = copies > 1
                 ? "合并时每份排序单连续出 " + copies + " 份：左后、左后、右后、右后。"
                 + "看板件配送单是随货标签，始终只出 1 份。"
-                : "每份纸单出一份，合并后仍按出单顺序排列。";
+                : "每份纸单按设定份数出纸，合并后仍按出单顺序排列。";
+        return base + (singlePageTwo
+                ? " 单页排序单（PDF 只有 1 页）自动补到 2 份。"
+                : " 单页排序单不自动加份。");
     }
 
     /**
@@ -1450,7 +1456,7 @@ public final class MainActivity extends Activity {
             ui.radio(option);
             ui.segment(option, index, PdfMerger.MAX_COPIES, value == printCopies, idleBackground);
             option.setContentDescription(value == 1
-                    ? "打印份数 1 份，每份纸单只出一次"
+                    ? "打印份数 1 份" + (singlePageTwo ? "，单页排序单自动 2 份" : "，每份纸单只出一次")
                     : "打印份数 " + value + " 份，排序单连续出 " + value
                     + " 份，看板件配送单固定 1 份");
             option.setOnClickListener(view -> {
@@ -1470,6 +1476,36 @@ public final class MainActivity extends Activity {
             row.addView(option, cell);
         }
         column.addView(row);
+        CheckBox single = new CheckBox(this);
+        single.setText("单页排序单自动两份");
+        single.setTextSize(14);
+        single.setMinHeight(ui.dp(48));
+        single.setTextColor(ui.onSurface);
+        single.setButtonTintList(ColorStateList.valueOf(ui.primary));
+        single.setChecked(singlePageTwo);
+        single.setPadding(0, ui.dp(6), 0, 0);
+        single.setContentDescription("单页排序单自动两份，PDF 只有一页的排序单至少排 2 份");
+        LinearLayout.LayoutParams singleLp = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+        singleLp.topMargin = ui.dp(6);
+        column.addView(single, singleLp);
+        TextView support = ui.text("只有 1 页的排序单自动排 2 份；多页排序单与看板件配送单按原份数。",
+                12, ui.onSurfaceVariant, false);
+        support.setPadding(ui.dp(30), ui.dp(-4), 0, 0);
+        column.addView(support);
+        single.setOnCheckedChangeListener((button, checked) -> {
+            if (singlePageTwo == checked) return;
+            singlePageTwo = checked;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("singlePageTwo", checked).apply();
+            for (int i = 0; i < options.length; i++) {
+                int value = i + 1;
+                options[i].setContentDescription(value == 1
+                        ? "打印份数 1 份" + (checked ? "，单页排序单自动 2 份" : "，每份纸单只出一次")
+                        : "打印份数 " + value + " 份，排序单连续出 " + value
+                        + " 份，看板件配送单固定 1 份");
+            }
+            button.announceForAccessibility(checked ? "已开启单页排序单自动两份" : "已关闭单页排序单自动两份");
+            changed.run();
+        });
         return column;
     }
 
@@ -1511,7 +1547,7 @@ public final class MainActivity extends Activity {
             boolean merged = mergeSelection(chosen);
             int effectiveCopies = 1;
             for (Paper paper : chosen) {
-                effectiveCopies = Math.max(effectiveCopies, paper.copiesFor(printCopies));
+                effectiveCopies = Math.max(effectiveCopies, paper.copiesFor(printCopies, singlePageTwo));
             }
             // 多选逐份时改份数不生效，索性不摆出来，免得误以为会多打几份；
             // 只选一份排序单时仍摆着：调到 2 份会改走合并；单份配送单固定 1 份，不摆。
@@ -1519,8 +1555,10 @@ public final class MainActivity extends Activity {
             copies.setVisibility(merged || singleBoard ? View.VISIBLE : View.GONE);
             hint.setText(effectiveCopies > 1 && merged
                     ? "按出单顺序合并，排序单每份连续出 " + effectiveCopies
-                    + " 份，看板件配送单固定 1 份，只打开一次打印预览。"
-                    : merged ? "按出单顺序合并，只打开一次打印预览。"
+                    + " 份" + (singlePageTwo ? "（单页自动补到 2 份）" : "")
+                    + "，看板件配送单固定 1 份，只打开一次打印预览。"
+                    : merged ? "按出单顺序合并" + (singlePageTwo ? "，单页排序单自动 2 份" : "")
+                    + "，只打开一次打印预览。"
                     : chosen.size() > 1 ? "按出单顺序逐份预览，每份的份数在预览里选。"
                     : "请在打印预览中点「开始打印」。");
             start.setText(chosen.size() > 1
@@ -2563,7 +2601,7 @@ public final class MainActivity extends Activity {
     private boolean mergeSelection(List<Paper> papers) {
         if (papers.size() > 1) return mergePreferred;
         if (papers.isEmpty()) return false;
-        return papers.get(0).copiesFor(printCopies) > 1;
+        return papers.get(0).copiesFor(printCopies, singlePageTwo) > 1;
     }
 
     private void startSequential(List<Paper> papers) {
@@ -2581,8 +2619,11 @@ public final class MainActivity extends Activity {
     }
 
     private void launchNext() {
-        // 逐份模式：份数交给打印预览自己的「份数」，这里一次只排一遍。
-        prepare(Collections.singletonList(batch.current()), null, null, systemPreferred(), 1);
+        // 逐份模式：普通份数交给打印预览自己的「份数」；单页排序单仍按开关
+        // 自动排成 2 页，避免预览只出一张。
+        Paper current = batch.current();
+        int autoCopies = current == null ? 1 : current.copiesFor(1, singlePageTwo);
+        prepare(Collections.singletonList(current), null, null, systemPreferred(), autoCopies);
     }
 
     private void startMerged(List<Paper> papers) {
@@ -2610,7 +2651,7 @@ public final class MainActivity extends Activity {
                          int copies) {
         boolean multiCopied = false;
         for (Paper paper : papers) {
-            if (paper.copiesFor(copies) > 1) {
+            if (pack == null && paper.copiesFor(copies, singlePageTwo) > 1) {
                 multiCopied = true;
                 break;
             }
@@ -2631,7 +2672,7 @@ public final class MainActivity extends Activity {
             PrintJobs.Job job = null;
             try {
                 job = retry != null ? PrintJobs.retry(this, retry, system)
-                        : PrintJobs.prepare(this, papers, pack, system, copies,
+                        : PrintJobs.prepare(this, papers, pack, system, copies, singlePageTwo,
                         (done, count, name) -> main.post(() ->
                                 updateMergeProgress(ticket, done, count, name)));
                 if (ticket != preparationGeneration) throw new IllegalStateException("已取消");
@@ -2973,6 +3014,7 @@ public final class MainActivity extends Activity {
         TextView note = ui.text("保留原 PDF 的矢量文字与条码，不栅格化；"
                 + (printCopies > 1
                 ? "每份排序单连续出 " + printCopies + " 份，配送单固定 1 份；" : "")
+                + (singlePageTwo ? "单页排序单自动补到 2 份；" : "")
                 + "合并完成后只打开一次打印预览。", 12, ui.onSurfaceVariant, false);
         note.setPadding(0, ui.dp(8), 0, 0);
         body.addView(note);
@@ -3096,7 +3138,8 @@ public final class MainActivity extends Activity {
         TextView desc = ui.text(pack.statusLabel() + "  ·  " + pack.timeLabel()
                 + "  ·  " + pack.sizeLabel()
                 + (pack.copies > 1 ? "  ·  排序单每份 " + pack.copies + " 份"
-                + (pack.hasDelivery() ? "（配送单 1 份）" : "") : ""), 14,
+                + (pack.hasDelivery() ? "（配送单 1 份）" : "")
+                : pack.singlePageTwo && pack.hasBoard() ? "  ·  单页排序单 2 份" : ""), 14,
                 ui.onSurfaceVariant, false);
         desc.setPadding(0, ui.dp(4), 0, 0);
         body.addView(desc);
@@ -3124,9 +3167,14 @@ public final class MainActivity extends Activity {
             params.setMargins(0, ui.dp(12), 0, 0);
             body.addView(warn, params);
         }
-        if (pack.manifest && pack.hasBoard() && pack.copies != printCopies) {
-            TextView note = ui.text("原包每张排序单 " + pack.copies + " 份，本机设置为 "
-                    + printCopies + " 份。" + (pack.stale ? "含旧版时仅可按原包打印或单独补打。"
+        boolean packSettingDiff = pack.manifest && pack.hasBoard()
+                && (pack.copies != printCopies || pack.singlePageTwo != singlePageTwo);
+        if (packSettingDiff) {
+            TextView note = ui.text("原包每张排序单 " + pack.copies + " 份"
+                    + (pack.singlePageTwo ? "（单页自动 2 份）" : "")
+                    + "，本机设置为 " + printCopies + " 份"
+                    + (singlePageTwo ? "（单页自动 2 份）" : "")
+                    + "。" + (pack.stale ? "含旧版时仅可按原包打印或单独补打。"
                     : "选择按本机设置重排，配送标签仍只出一份。"),
                     13, ui.onSurfaceVariant, false);
             note.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9));
@@ -3164,8 +3212,9 @@ public final class MainActivity extends Activity {
         });
         actions.addView(print);
         if (pack.manifest && !pack.stale && pack.hasBoard()
-                && pack.copies != printCopies) {
-            TextView rebuild = ui.button("按本机设置重排 · " + printCopies + " 份", false);
+                && (pack.copies != printCopies || pack.singlePageTwo != singlePageTwo)) {
+            TextView rebuild = ui.button("按本机设置重排 · " + printCopies + " 份"
+                    + (singlePageTwo ? " · 单页两份" : ""), false);
             rebuild.setOnClickListener(view -> {
                 sheet.dismiss();
                 startMerged(members(pack));
