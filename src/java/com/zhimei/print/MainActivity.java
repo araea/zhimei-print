@@ -26,6 +26,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.BaseAdapter;
 import android.widget.CheckBox;
@@ -1423,14 +1424,26 @@ public final class MainActivity extends Activity {
     }
 
     /** 份数改变时的一句说明：写清实际会怎么排，不让人对着数字猜。 */
-    private String copiesHint(int copies) {
-        String base = copies > 1
+    private static String copiesHint(int copies) {
+        return copies > 1
                 ? "合并时每份排序单连续出 " + copies + " 份：左后、左后、右后、右后。"
                 + "看板件配送单是随货标签，始终只出 1 份。"
                 : "每份纸单按设定份数出纸，合并后仍按出单顺序排列。";
-        return base + (singlePageTwo
-                ? " 单页排序单（PDF 只有 1 页）自动补到 2 份。"
-                : " 单页排序单不自动加份。");
+    }
+
+    private static String singlePageTwoSupport(boolean enabled) {
+        return enabled
+                ? "只有 1 页的排序单补到 2 份；多页与看板件配送单不变。"
+                : "已关闭：单页排序单也按所选份数出纸，不会自动补份。";
+    }
+
+    private static String copiesOptionDescription(int copies, boolean singlePageTwo) {
+        if (copies == 1) {
+            return "打印份数 1 份" + (singlePageTwo
+                    ? "，单页排序单自动 2 份" : "，每份纸单只出一次");
+        }
+        return "打印份数 " + copies + " 份，排序单连续出 " + copies
+                + " 份，看板件配送单固定 1 份";
     }
 
     /**
@@ -1455,10 +1468,7 @@ public final class MainActivity extends Activity {
             option.setPadding(ui.dp(2), ui.dp(6), ui.dp(2), ui.dp(6));
             ui.radio(option);
             ui.segment(option, index, PdfMerger.MAX_COPIES, value == printCopies, idleBackground);
-            option.setContentDescription(value == 1
-                    ? "打印份数 1 份" + (singlePageTwo ? "，单页排序单自动 2 份" : "，每份纸单只出一次")
-                    : "打印份数 " + value + " 份，排序单连续出 " + value
-                    + " 份，看板件配送单固定 1 份");
+            option.setContentDescription(copiesOptionDescription(value, singlePageTwo));
             option.setOnClickListener(view -> {
                 if (value == printCopies) return;
                 printCopies = value;
@@ -1476,36 +1486,81 @@ public final class MainActivity extends Activity {
             row.addView(option, cell);
         }
         column.addView(row);
-        CheckBox single = new CheckBox(this);
-        single.setText("单页排序单自动两份");
-        single.setTextSize(14);
-        single.setMinHeight(ui.dp(48));
-        single.setTextColor(ui.onSurface);
-        single.setButtonTintList(ColorStateList.valueOf(ui.primary));
-        single.setChecked(singlePageTwo);
-        single.setPadding(0, ui.dp(6), 0, 0);
-        single.setContentDescription("单页排序单自动两份，PDF 只有一页的排序单至少排 2 份");
-        LinearLayout.LayoutParams singleLp = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
-        singleLp.topMargin = ui.dp(6);
-        column.addView(single, singleLp);
-        TextView support = ui.text("只有 1 页的排序单自动排 2 份；多页排序单与看板件配送单按原份数。",
-                12, ui.onSurfaceVariant, false);
-        support.setPadding(ui.dp(30), ui.dp(-4), 0, 0);
-        column.addView(support);
-        single.setOnCheckedChangeListener((button, checked) -> {
-            if (singlePageTwo == checked) return;
-            singlePageTwo = checked;
-            getPreferences(MODE_PRIVATE).edit().putBoolean("singlePageTwo", checked).apply();
+
+        // 单页规则是一张整行可点的卡片：勾选标记与标题对齐，说明另起一行完整换行，
+        // 不再用负 padding 把文字顶进上方控件。
+        LinearLayout toggle = ui.row();
+        toggle.setGravity(Gravity.TOP);
+        toggle.setMinimumHeight(ui.dp(56));
+        toggle.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        toggle.setBackground(ui.ripple(idleBackground, 16, ui.primary));
+        toggle.setFocusable(true);
+        toggle.setClickable(true);
+        ui.focus(toggle, ui.primary, 16);
+
+        TextView marker = ui.text("", 13, ui.onPrimary, true);
+        marker.setGravity(Gravity.CENTER);
+        marker.setMinWidth(ui.dp(24));
+        marker.setMinHeight(ui.dp(24));
+        marker.setPadding(ui.dp(3), ui.dp(1), ui.dp(3), ui.dp(1));
+        marker.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams markerLp = new LinearLayout.LayoutParams(
+                WRAP_CONTENT, WRAP_CONTENT);
+        markerLp.setMarginEnd(ui.dp(10));
+        toggle.addView(marker, markerLp);
+
+        LinearLayout textColumn = ui.column();
+        textColumn.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        toggle.addView(textColumn, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
+        TextView title = ui.text("单页排序单自动两份", 14.5f, ui.onSurface, false);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        textColumn.addView(title);
+        TextView support = ui.text(singlePageTwoSupport(singlePageTwo), 12,
+                ui.onSurfaceVariant, false);
+        support.setPadding(0, ui.dp(3), 0, 0);
+        support.setLineSpacing(ui.dp(2), 1f);
+        textColumn.addView(support);
+
+        Runnable[] render = new Runnable[1];
+        render[0] = () -> {
+            boolean checked = singlePageTwo;
+            marker.setText(checked ? "✓" : "");
+            marker.setSelected(checked);
+            marker.setBackground(checked
+                    ? ui.rounded(ui.primary, 8)
+                    : ui.stroked(idleBackground, 8, ui.outline, 1.5f));
+            String detail = singlePageTwoSupport(checked);
+            support.setText(detail);
+            toggle.setSelected(checked);
+            toggle.setContentDescription("单页排序单自动两份，" + detail);
             for (int i = 0; i < options.length; i++) {
-                int value = i + 1;
-                options[i].setContentDescription(value == 1
-                        ? "打印份数 1 份" + (checked ? "，单页排序单自动 2 份" : "，每份纸单只出一次")
-                        : "打印份数 " + value + " 份，排序单连续出 " + value
-                        + " 份，看板件配送单固定 1 份");
+                options[i].setContentDescription(copiesOptionDescription(i + 1, checked));
             }
-            button.announceForAccessibility(checked ? "已开启单页排序单自动两份" : "已关闭单页排序单自动两份");
+        };
+        toggle.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName("android.widget.CheckBox");
+                info.setCheckable(true);
+                info.setChecked(host.isSelected());
+            }
+        });
+        toggle.setOnClickListener(view -> {
+            singlePageTwo = !singlePageTwo;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("singlePageTwo", singlePageTwo).apply();
+            render[0].run();
+            if (singlePageTwo) ui.pop(marker);
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            view.announceForAccessibility(singlePageTwo
+                    ? "已开启单页排序单自动两份" : "已关闭单页排序单自动两份");
             changed.run();
         });
+        render[0].run();
+        LinearLayout.LayoutParams toggleLp = new LinearLayout.LayoutParams(
+                MATCH_PARENT, WRAP_CONTENT);
+        toggleLp.topMargin = ui.dp(8);
+        column.addView(toggle, toggleLp);
         return column;
     }
 
@@ -1553,12 +1608,13 @@ public final class MainActivity extends Activity {
             // 只选一份排序单时仍摆着：调到 2 份会改走合并；单份配送单固定 1 份，不摆。
             boolean singleBoard = chosen.size() == 1 && !chosen.get(0).isDelivery();
             copies.setVisibility(merged || singleBoard ? View.VISIBLE : View.GONE);
+            String copyPlan = printCopies > 1
+                    ? "排序单每份连续出 " + printCopies + " 份"
+                    : effectiveCopies > 1 ? "单页排序单自动补到 2 份" : "每份纸单只出 1 份";
             hint.setText(effectiveCopies > 1 && merged
-                    ? "按出单顺序合并，排序单每份连续出 " + effectiveCopies
-                    + " 份" + (singlePageTwo ? "（单页自动补到 2 份）" : "")
+                    ? "按出单顺序合并，" + copyPlan
                     + "，看板件配送单固定 1 份，只打开一次打印预览。"
-                    : merged ? "按出单顺序合并" + (singlePageTwo ? "，单页排序单自动 2 份" : "")
-                    + "，只打开一次打印预览。"
+                    : merged ? "按出单顺序合并，只打开一次打印预览。"
                     : chosen.size() > 1 ? "按出单顺序逐份预览，每份的份数在预览里选。"
                     : "请在打印预览中点「开始打印」。");
             start.setText(chosen.size() > 1

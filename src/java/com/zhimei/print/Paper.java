@@ -311,6 +311,11 @@ final class Paper {
         return pageCount;
     }
 
+    /** 扫描线程预读后同步给原型缓存，后续扫描与界面判断不再重新解析 PDF。 */
+    void adoptPageCount(Paper source) {
+        if (pageCount < 0 && source.pageCount >= 0) pageCount = source.pageCount;
+    }
+
     /**
      * 这份纸单在打印/合并里的实际份数：看板件配送单是随货标签，无论用户选几份
      * 都只出 1 份；排序单按用户选的份数重复。开启「单页排序单两份」时，只有

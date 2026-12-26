@@ -192,8 +192,6 @@ final class PaperStore {
                     }
                 }
             }
-            PROTOTYPES.clear();
-            if (nextCache.size() <= 4096) PROTOTYPES.putAll(nextCache);
             List<PrintPack> packs = scanPacks(root, index, files, byName, view.root);
             List<Paper> unprinted = new ArrayList<>();
             List<Paper> printed = new ArrayList<>();
@@ -204,6 +202,11 @@ final class PaperStore {
                     unprinted.add(paper);
                 }
             }
+            // 「单页排序单自动两份」在界面线程反复查询份数；页数在这里一次读好并
+            // 随原型缓存，既避免选择/核对时卡主线程，也让后续扫描直接命中缓存。
+            warmPageCounts(unprinted, nextCache);
+            PROTOTYPES.clear();
+            if (nextCache.size() <= 4096) PROTOTYPES.putAll(nextCache);
             collectPrune(files, byName.keySet(), now, changes.removeFiles);
             collectPackPrune(view.packs, packs, now, changes.removePacks);
             // 按真实出单时间排；旧文件没有索引时才退回 mtime。打印顺序与现场序号一致。
@@ -228,6 +231,16 @@ final class PaperStore {
         }
     }
 
+
+    /** 未打印排序单在扫描线程预读页数，结果写回原型缓存避免重复解析。 */
+    private static void warmPageCounts(List<Paper> unprinted, Map<String, CachedPaper> cache) {
+        for (Paper paper : unprinted) {
+            if (paper.isDelivery()) continue;
+            paper.pages();
+            CachedPaper cached = cache.get(paper.file.getAbsolutePath());
+            if (cached != null) cached.prototype.adoptPageCount(paper);
+        }
+    }
 
     /** 已打印列表按现场班次归属，班次内新单在前；文件夹分组由 PrintedFeed 一次构建。 */
     private static void sortPrinted(List<Paper> printed) {
