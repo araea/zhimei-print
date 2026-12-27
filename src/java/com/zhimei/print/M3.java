@@ -13,8 +13,9 @@ import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.animation.ValueAnimator;
 import android.view.Gravity;
-import android.view.animation.DecelerateInterpolator;
+import android.view.animation.Interpolator;
 import android.view.animation.OvershootInterpolator;
+import android.view.animation.PathInterpolator;
 import android.view.View;
 import android.view.Window;
 import android.view.ContextThemeWrapper;
@@ -28,7 +29,7 @@ import android.widget.TextView;
  * 局部配置上下文允许在不重启打印会话的情况下独立选择明暗和预览主题。
  */
 final class M3 {
-    static final int RADIUS_M = 16;
+    static final int RADIUS_M = 18;
 
     private static final View.AccessibilityDelegate BUTTON = new View.AccessibilityDelegate() {
         @Override
@@ -128,6 +129,15 @@ final class M3 {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
 
+    /** M3 Expressive 的强调缓动：起步快、落点稳，用于页签、底栏与弹层。 */
+    static Interpolator emphasized() {
+        return new PathInterpolator(0.2f, 0f, 0f, 1f);
+    }
+
+    static Interpolator standard() {
+        return new PathInterpolator(0.2f, 0f, 0f, 1f);
+    }
+
     /** M3 Expressive 的轻微按压缩放；系统关闭动画时完全不动。 */
     void pressScale(View target, float scale) {
         if (target == null) return;
@@ -155,11 +165,30 @@ final class M3 {
 
     /** 进入视图时的轻量上浮淡入，只用于整块内容出现。 */
     void enter(View target) {
-        if (!ValueAnimator.areAnimatorsEnabled()) return;
+        if (!ValueAnimator.areAnimatorsEnabled() || !target.isAttachedToWindow()) {
+            target.setAlpha(1f);
+            target.setTranslationY(0f);
+            return;
+        }
         target.setAlpha(0f);
-        target.setTranslationY(dp(10));
+        target.setTranslationY(dp(12));
         target.animate().alpha(1f).translationY(0f)
-                .setDuration(260).setInterpolator(new DecelerateInterpolator(1.4f)).start();
+                .setDuration(300).setInterpolator(emphasized()).start();
+    }
+
+    /** 底部操作区出现时轻轻上浮，不改变布局高度，也不阻塞点击。 */
+    void reveal(View target) {
+        if (target == null || target.getVisibility() != View.VISIBLE) return;
+        target.animate().cancel();
+        if (!ValueAnimator.areAnimatorsEnabled() || !target.isAttachedToWindow()) {
+            target.setAlpha(1f);
+            target.setTranslationY(0f);
+            return;
+        }
+        target.setAlpha(0f);
+        target.setTranslationY(dp(12));
+        target.animate().alpha(1f).translationY(0f)
+                .setDuration(240).setInterpolator(emphasized()).start();
     }
 
     /** 小型强调动效：用于选中标记等明确的状态切换。 */
@@ -186,7 +215,7 @@ final class M3 {
     }
 
     TextView title(String value) {
-        TextView view = text(value, 25, onSurface, true);
+        TextView view = text(value, 24, onSurface, true);
         if (Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true);
         return view;
     }
@@ -244,9 +273,9 @@ final class M3 {
     TextView button(String label, boolean filled) {
         TextView view = text(label, 15, filled ? onPrimary : onPrimaryContainer, true);
         view.setGravity(Gravity.CENTER);
-        view.setMinHeight(dp(52));
-        view.setMinimumHeight(dp(52));
-        view.setPadding(dp(16), dp(10), dp(16), dp(10));
+        view.setMinHeight(dp(48));
+        view.setMinimumHeight(dp(48));
+        view.setPadding(dp(16), dp(9), dp(16), dp(9));
         view.setClickable(true);
         view.setFocusable(true);
         view.setAccessibilityDelegate(BUTTON);
@@ -262,9 +291,9 @@ final class M3 {
     TextView dangerButton(String label) {
         TextView view = text(label, 15, onError, true);
         view.setGravity(Gravity.CENTER);
-        view.setMinHeight(dp(52));
-        view.setMinimumHeight(dp(52));
-        view.setPadding(dp(16), dp(10), dp(16), dp(10));
+        view.setMinHeight(dp(48));
+        view.setMinimumHeight(dp(48));
+        view.setPadding(dp(16), dp(9), dp(16), dp(9));
         view.setClickable(true);
         view.setFocusable(true);
         view.setAccessibilityDelegate(BUTTON);

@@ -46,7 +46,7 @@ final class PrintedFolderRow extends LinearLayout {
         card = ui.row();
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(ui.dp(9), ui.dp(3), ui.dp(2), ui.dp(3));
-        card.setMinimumHeight(ui.dp(54));
+        card.setMinimumHeight(ui.dp(52));
         card.setFocusable(true);
         ui.focus(card, ui.primary, 18);
         ui.pressScale(card, 0.985f);
@@ -131,8 +131,8 @@ final class PrintedFolderRow extends LinearLayout {
         int bgKey = selecting
                 ? (expanded ? 200 : 100) + selectedState * 10 + (cleanable > 0 ? 1 : 0)
                 : (expanded ? 2 : 1);
-        int top = expanded ? 20 : 18;
-        int bottom = expanded ? 8 : 18;
+        int top = expanded ? 22 : 20;
+        int bottom = expanded ? 8 : 20;
         if (this.bgKey != bgKey) {
             this.bgKey = bgKey;
             if (selecting) {
@@ -151,7 +151,7 @@ final class PrintedFolderRow extends LinearLayout {
                         top, top, bottom, bottom), ui.onPrimaryContainer));
             } else {
                 card.setBackground(ui.ripple(ui.strokeCorners(ui.surfaceLow,
-                        18, 18, 18, 18, ui.outlineVariant, 1f), ui.onSurface));
+                        20, 20, 20, 20, ui.outlineVariant, 1f), ui.onSurface));
             }
         }
 

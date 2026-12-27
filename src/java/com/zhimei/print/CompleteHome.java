@@ -68,7 +68,7 @@ final class CompleteHome extends LinearLayout {
         // 完成主卡：与列表卡片同底色，薄描边 + 成功色图标；状态与指标合并为一张卡。
         boolean stacked = ui.largeType();
         LinearLayout summary = ui.column();
-        summary.setBackground(ui.strokeCorners(ui.surfaceLow, 26, 26, 12, 26,
+        summary.setBackground(ui.strokeCorners(ui.surfaceLow, 28, 28, 12, 28,
                 ui.outlineVariant, 1f));
         summary.setElevation(ui.dp(1));
 
@@ -189,7 +189,7 @@ final class CompleteHome extends LinearLayout {
         // 清理卡：把静态说明换成可用的清理入口与占用提示。
         LinearLayout cleanCard = ui.row();
         cleanCard.setPadding(ui.dp(12), ui.dp(9), ui.dp(8), ui.dp(9));
-        cleanCard.setBackground(ui.rounded(ui.surfaceContainer, 18));
+        cleanCard.setBackground(ui.rounded(ui.surfaceContainer, 20));
         LinearLayout.LayoutParams cleanParams = new LinearLayout.LayoutParams(
                 MATCH_PARENT, WRAP_CONTENT);
         cleanParams.topMargin = ui.dp(9);
@@ -226,8 +226,9 @@ final class CompleteHome extends LinearLayout {
 
         // 固定底部操作区：无论内容多少，下一步动作都在拇指可达处。
         LinearLayout dock = ui.column();
-        dock.setBackground(ui.corners(ui.surfaceLow, 26, 26, 0, 0));
-        dock.setElevation(ui.dp(3));
+        dock.setBackground(ui.strokeCorners(ui.surfaceLow, 28, 28, 0, 0,
+                ui.outlineVariant, 0.8f));
+        dock.setElevation(ui.dp(4));
         dock.setClipToOutline(true);
         dock.setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9));
         LinearLayout actions = stacked ? ui.column() : ui.row();

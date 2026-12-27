@@ -9,7 +9,7 @@ import android.widget.TextView;
 
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
-/** M3 Expressive 提示卡：图标、主副文案与可选动作，用于打印包、待核对任务和权限提示。 */
+/** M3 Expressive 提示卡：图标、主副文案与可选动作，用于待核对任务和权限提示。 */
 final class Banner extends LinearLayout {
     private final M3 ui;
     private final TextView title;

@@ -58,13 +58,13 @@ final class DocumentRow extends LinearLayout {
         compact = ui.style.density == 0;
         boolean relaxed = ui.style.density == 2;
         stacked = ui.largeType();
-        int vertical = ui.dp(compact ? 7 : relaxed ? 14 : 8);
-        baseBottomInset = ui.dp(relaxed ? 4 : 2);
+        int vertical = ui.dp(compact ? 6 : relaxed ? 13 : 8);
+        baseBottomInset = ui.dp(relaxed ? 3 : 2);
         nestedInset = ui.dp(12);
         setPadding(0, 0, 0, baseBottomInset);
         card = ui.row();
         card.setPadding(ui.dp(11), vertical, 0, vertical);
-        card.setMinimumHeight(ui.dp(compact ? 58 : relaxed ? 76 : 66));
+        card.setMinimumHeight(ui.dp(compact ? 56 : relaxed ? 74 : 63));
         card.setFocusable(true);
         ui.focus(card, ui.primary, 12);
         ui.pressScale(card, 0.985f);
@@ -72,8 +72,8 @@ final class DocumentRow extends LinearLayout {
 
         marker = ui.text("", 13, ui.onPrimary, true);
         marker.setGravity(Gravity.CENTER);
-        marker.setMinWidth(ui.dp(25));
-        marker.setMinHeight(ui.dp(25));
+        marker.setMinWidth(ui.dp(26));
+        marker.setMinHeight(ui.dp(26));
         marker.setPadding(ui.dp(3), ui.dp(2), ui.dp(3), ui.dp(2));
         marker.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         LayoutParams lead = new LayoutParams(WRAP_CONTENT, WRAP_CONTENT);
@@ -414,9 +414,9 @@ final class DocumentRow extends LinearLayout {
                 | (nested ? 8 : 0);
         if (shape == next) return;
         shape = next;
-        int top = first ? (nested ? 16 : 22) : (nested ? 8 : 6);
-        int bottom = last ? (nested ? 16 : 22) : (nested ? 8 : 6);
+        int top = first ? (nested ? 16 : 24) : (nested ? 7 : 8);
+        int bottom = last ? (nested ? 16 : 24) : (nested ? 7 : 8);
         card.setBackground(ui.ripple(ui.corners(marked ? ui.primaryContainer : ui.surfaceLow,
-                top, top, bottom, bottom), ui.onSurface));
+                top, top, bottom, bottom), marked ? ui.onPrimaryContainer : ui.onSurface));
     }
 }

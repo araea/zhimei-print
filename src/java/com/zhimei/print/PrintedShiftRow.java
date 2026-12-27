@@ -78,7 +78,7 @@ final class PrintedShiftRow extends LinearLayout {
         if (styleKey != key) {
             styleKey = key;
             card.setBackground(ui.rounded(
-                    info.current ? ui.primaryContainer : ui.surfaceContainer, 18));
+                    info.current ? ui.primaryContainer : ui.surfaceContainer, 20));
             icon.setBackground(ui.rounded(ui.surfaceLow, 12));
             icon.setImageTintList(ColorStateList.valueOf(info.day ? ui.primary : ui.secondary));
             int titleColor = info.current ? ui.onPrimaryContainer : ui.onSurface;
