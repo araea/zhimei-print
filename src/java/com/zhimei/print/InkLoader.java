@@ -9,11 +9,11 @@ import android.view.View;
 import android.view.animation.LinearInterpolator;
 
 /**
- * M3 Expressive 风格的形变加载指示器：圆形与多瓣柔和星形之间连续呼吸并旋转。
+ * 纸墨 5.0 的墨滴形变加载指示器：圆形与多瓣柔和星形之间连续呼吸并旋转。
  *
  * <p>只在可见时运行；系统关闭动画或减少动态效果时不启动动画，仍显示一个静止形状。</p>
  */
-final class M3Loader extends View {
+final class InkLoader extends View {
     private static final int STEPS = 96;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -21,7 +21,7 @@ final class M3Loader extends View {
     private ValueAnimator animator;
     private float phase = 0.18f;
 
-    M3Loader(Context context, int color) {
+    InkLoader(Context context, int color) {
         super(context);
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(color);

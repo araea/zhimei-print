@@ -1,6 +1,8 @@
 package com.zhimei.print;
 
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -8,60 +10,49 @@ import android.text.style.RelativeSizeSpan;
 import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
-
 /**
- * 两页切换的 M3 Expressive 分段胶囊：选中底片随手指与程序切换连续滑动。
- * 文本仍由两个独立可聚焦按钮承担，读屏、点击热区与焦点环保持原生语义。
+ * 纸墨分段胶囊页签：轨道与底片自绘，两个可聚焦单选文字按钮保持原生读屏语义。
+ * 底片随手指连续滑动，拖动中段时向两侧轻微拉伸，像一枚被推着走的墨块。
  */
 final class PagerTabs extends ViewGroup {
     interface Listener {
         void onTabSelected(int index);
     }
 
-    private final M3 ui;
+    private final Ink ui;
     private final Listener listener;
-    private final LinearLayout row;
-    private final android.view.View indicator;
     private final TextView[] tabs = new TextView[2];
     private final String[] labels = {"未打印", "已打印"};
     private final int[] counts = new int[2];
     private final String[] descriptions = new String[2];
-    private final int pad;
-    private final int gap;
+    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint tick = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final float pad;
+    private final float gap;
+    private final float indicatorRadius;
     private float progress;
-    private int selected;
-    private boolean geometryReady;
-    private boolean selectionInitialized;
+    private int selected = -1;
 
-    PagerTabs(M3 ui, Listener listener) {
+    PagerTabs(Ink ui, Listener listener) {
         super(ui.context);
         this.ui = ui;
         this.listener = listener;
         pad = ui.dp(4);
         gap = ui.dp(4);
-        setBackground(ui.rounded(ui.surfaceContainer, 27));
-        setClipToOutline(true);
+        indicatorRadius = ui.dp(Ink.PILL - 4);
+        setWillNotDraw(false);
+        setClipChildren(false);
+        setBackground(ui.rounded(ui.surfaceContainer, Ink.PILL));
 
-        indicator = new android.view.View(ui.context);
-        // 纸白色底片：滑块经过文字时，活动与未活动页签都保持高对比，不依赖瞬间换色。
-        indicator.setBackground(ui.stroked(
-                ui.dark ? ui.surfaceContainerHigh : ui.surfaceLow, 23,
-                M3.withAlpha(ui.outlineVariant, 0.9f), 0.8f));
-        indicator.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        addView(indicator);
-
-        row = ui.row();
-        row.setBaselineAligned(false);
         for (int i = 0; i < tabs.length; i++) {
             final int index = i;
-            TextView tab = ui.text("", ui.largeType() ? 14 : 14.5f,
-                    ui.onSurfaceVariant, true);
+            TextView tab = ui.text("", ui.largeType() ? 14 : 14.5f, ui.onSurfaceVariant, true);
             tab.setGravity(Gravity.CENTER);
             tab.setMaxLines(ui.largeType() ? 2 : 1);
             tab.setMinHeight(ui.dp(44));
@@ -69,13 +60,12 @@ final class PagerTabs extends ViewGroup {
             tab.setFontFeatureSettings("tnum");
             tab.setClickable(true);
             tab.setFocusable(true);
-            tab.setBackground(ui.ripple(Color.TRANSPARENT, 23, ui.onSurface));
-            ui.focus(tab, ui.primary, 23);
-            ui.pressScale(tab, 0.97f);
+            tab.setBackground(ui.ripple(Color.TRANSPARENT, Ink.PILL - 4, ui.onSurface));
+            ui.focus(tab, ui.primary, Ink.PILL - 4);
+            ui.pressScale(tab, 0.96f);
             tab.setAccessibilityDelegate(new AccessibilityDelegate() {
                 @Override
-                public void onInitializeAccessibilityNodeInfo(android.view.View host,
-                                                              AccessibilityNodeInfo info) {
+                public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
                     super.onInitializeAccessibilityNodeInfo(host, info);
                     info.setClassName("android.widget.RadioButton");
                     info.setCheckable(true);
@@ -86,13 +76,9 @@ final class PagerTabs extends ViewGroup {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 listener.onTabSelected(index);
             });
-            LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, MATCH_PARENT, 1f);
-            if (i == 0) cell.setMarginEnd(gap / 2);
-            else cell.setMarginStart(gap - gap / 2);
-            row.addView(tab, cell);
+            addView(tab);
             tabs[i] = tab;
         }
-        addView(row);
         setProgress(0f);
         rebuildText(0);
         rebuildText(1);
@@ -112,7 +98,7 @@ final class PagerTabs extends ViewGroup {
         SpannableStringBuilder text = new SpannableStringBuilder(label);
         text.append(ui.largeType() ? "\n" : "  ").append(count);
         int start = text.length() - count.length();
-        text.setSpan(new RelativeSizeSpan(ui.largeType() ? 0.86f : 0.88f), start,
+        text.setSpan(new RelativeSizeSpan(ui.largeType() ? 0.84f : 0.86f), start,
                 text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         text.setSpan(new StyleSpan(Typeface.BOLD), start, text.length(),
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -122,21 +108,14 @@ final class PagerTabs extends ViewGroup {
     void setProgress(float value) {
         progress = Math.max(0f, Math.min(1f, value));
         int nearest = progress < 0.5f ? 0 : 1;
-        if (nearest != selected || !selectionInitialized) {
+        if (nearest != selected) {
             selected = nearest;
-            selectionInitialized = true;
             for (int i = 0; i < tabs.length; i++) tabs[i].setSelected(i == selected);
         }
-        // 底片移过中点时切换主次文字；两种文字在底片和轨道上都超过 5.8:1。
+        // 底片移过中点时切换主次文字；两种颜色在底片与轨道上都超过 5.8:1。
         tabs[0].setTextColor(progress < 0.5f ? ui.onSurface : ui.onSurfaceVariant);
         tabs[1].setTextColor(progress >= 0.5f ? ui.onSurface : ui.onSurfaceVariant);
-        if (geometryReady) positionIndicator();
-    }
-
-    private void positionIndicator() {
-        int content = getWidth() - pad * 2;
-        int segment = Math.max(0, (content - gap) / 2);
-        indicator.setTranslationX(progress * (segment + gap));
+        invalidate();
     }
 
     @Override
@@ -145,10 +124,16 @@ final class PagerTabs extends ViewGroup {
         if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
             width = ui.dp(320);
         }
-        int content = Math.max(0, width - pad * 2);
-        row.measure(MeasureSpec.makeMeasureSpec(content, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
-        int height = row.getMeasuredHeight() + pad * 2;
+        int content = Math.max(0, width - Math.round(pad * 2));
+        int seg = Math.max(0, (content - Math.round(gap)) / 2);
+        int segSpec = MeasureSpec.makeMeasureSpec(seg, MeasureSpec.EXACTLY);
+        int heightSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+        int childHeight = 0;
+        for (TextView tab : tabs) {
+            tab.measure(segSpec, heightSpec);
+            childHeight = Math.max(childHeight, tab.getMeasuredHeight());
+        }
+        int height = childHeight + Math.round(pad * 2);
         setMeasuredDimension(resolveSize(width, widthMeasureSpec),
                 resolveSize(height, heightMeasureSpec));
     }
@@ -157,12 +142,48 @@ final class PagerTabs extends ViewGroup {
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
         int width = right - left;
         int height = bottom - top;
-        int content = Math.max(0, width - pad * 2);
-        int segment = Math.max(0, (content - gap) / 2);
-        int rowHeight = Math.max(0, height - pad * 2);
-        row.layout(pad, pad, pad + content, pad + rowHeight);
-        indicator.layout(pad, pad, pad + segment, height - pad);
-        geometryReady = segment > 0;
-        if (geometryReady) positionIndicator();
+        int content = Math.max(0, width - Math.round(pad * 2));
+        int seg = Math.max(0, (content - Math.round(gap)) / 2);
+        int rowTop = Math.round(pad);
+        int rowBottom = height - Math.round(pad);
+        int gapHalf = Math.round(gap / 2f);
+        tabs[0].layout(Math.round(pad), rowTop, Math.round(pad) + seg - gapHalf, rowBottom);
+        int x1 = Math.round(pad) + seg + (Math.round(gap) - gapHalf);
+        tabs[1].layout(x1, rowTop, x1 + seg, rowBottom);
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+        int w = getWidth();
+        int h = getHeight();
+        if (w <= 0 || h <= 0) return;
+        float content = w - pad * 2;
+        float seg = Math.max(0, (content - gap) / 2f);
+        // 拖动中段拉伸：两端刚好贴合，中间最多外扩 16% 段宽。
+        float mid = 1f - Math.abs(progress * 2f - 1f);
+        float stretch = seg * 0.16f * mid;
+        float indLeft = pad + progress * (content - seg) - stretch / 2f;
+        float indRight = indLeft + seg + stretch;
+        float top = pad;
+        float bottom = h - pad;
+
+        fill.setColor(ui.dark ? ui.surfaceContainerHigh : ui.surfaceLow);
+        canvas.drawRoundRect(indLeft, top, indRight, bottom, indicatorRadius, indicatorRadius, fill);
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeWidth(Math.max(1f, ui.dp(0.9f)));
+        stroke.setColor(Ink.withAlpha(ui.outlineVariant, 0.95f));
+        float half = stroke.getStrokeWidth() / 2f;
+        canvas.drawRoundRect(indLeft + half, top + half, indRight - half, bottom - half,
+                indicatorRadius, indicatorRadius, stroke);
+
+        // 底片底部一枚墨色短横，指示当前页签
+        float cx = (indLeft + indRight) / 2f;
+        tick.setColor(ui.primary);
+        float tickW = ui.dp(14);
+        float tickH = ui.dp(2.4f);
+        float tickBottom = bottom - ui.dp(5.5f);
+        canvas.drawRoundRect(cx - tickW / 2f, tickBottom - tickH, cx + tickW / 2f, tickBottom,
+                tickH / 2f, tickH / 2f, tick);
     }
 }

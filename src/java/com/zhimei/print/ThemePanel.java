@@ -21,13 +21,13 @@ import java.util.function.IntConsumer;
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
-/** 全屏外观编辑器。草稿与正在使用的 M3 不共享，返回或取消均不写入。 */
+/** 全屏外观编辑器。草稿与正在使用的设计 token 不共享，返回或取消均不写入。 */
 final class ThemePanel {
     private final Activity activity;
     private final Dialog dialog;
     private final Runnable apply;
     private Appearance draft;
-    private M3 ui;
+    private Ink ui;
     private ScrollView scroll;
     private FrameLayout root;
     private int controlId;
@@ -64,7 +64,7 @@ final class ThemePanel {
                 .isTouchExplorationEnabled();
         int restore = explore ? trigger.getId() : focused == null ? View.NO_ID : focused.getId();
         controlId = 0;
-        ui = new M3(activity, draft);
+        ui = new Ink(activity, draft);
         root = new FrameLayout(activity);
         root.setBackgroundColor(ui.surface);
         LinearLayout page = ui.column();
@@ -72,13 +72,16 @@ final class ThemePanel {
                 Gravity.CENTER_HORIZONTAL);
         if (activity.getResources().getConfiguration().screenWidthDp > 600) bounds.width = ui.dp(600);
         root.addView(page, bounds);
+
         LinearLayout top = ui.row();
-        top.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6));
-        ImageView back = ui.icon(R.drawable.ic_back, "返回，放弃未应用的更改");
+        top.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(6));
+        ImageView back = ui.tonalIcon(R.drawable.ic_back, "返回，放弃未应用的更改",
+                ui.onSurface, ui.surfaceContainer);
+        back.setId(++controlId);
         back.setOnClickListener(v -> dismiss());
         top.addView(back);
-        TextView title = ui.text("主题与阅读", 21, ui.onSurface, true);
-        if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+        TextView title = ui.heading(ui.serif("主题与阅读", 21, ui.onSurface));
+        title.setPadding(ui.dp(12), 0, 0, 0);
         top.addView(title, flex());
         TextView reset = ui.textButton("恢复默认");
         reset.setId(++controlId);
@@ -91,17 +94,19 @@ final class ThemePanel {
 
         scroll = new ScrollView(activity);
         scroll.setVerticalScrollBarEnabled(false);
+        scroll.setClipToPadding(false);
         LinearLayout body = ui.column();
-        body.setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(16));
+        body.setPadding(ui.dp(16), ui.dp(4), ui.dp(16), ui.dp(16));
         scroll.addView(body);
         page.addView(scroll, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f));
 
         TextView preview = ui.label("纸单预览");
         preview.setPadding(ui.dp(5), ui.dp(4), 0, ui.dp(9));
         body.addView(preview);
-        DocumentRow sample = new DocumentRow(ui, null, null, null, null);
+        PaperSlipView sample = new PaperSlipView(ui, null, null, null, null);
         sample.preview();
-        body.addView(sample);
+        body.addView(sample, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
         heading(body, "外观");
         segments(body, Appearance.MODES, draft.mode, choice -> draft.mode = choice);
         heading(body, "配色");
@@ -114,7 +119,7 @@ final class ThemePanel {
             tile.setPadding(0, ui.dp(12), 0, ui.dp(10));
             tile.setBackground(ui.ripple(selected
                     ? ui.stroked(ui.primaryContainer, 20, ui.primary, 2)
-                    : ui.rounded(ui.surfaceLow, 20), ui.primary));
+                    : ui.stroked(ui.surfaceLow, 20, ui.outlineVariant, 1f), ui.primary));
             tile.setContentDescription(p.label);
             tile.setFocusable(true);
             tile.setSelected(selected);
@@ -122,19 +127,18 @@ final class ThemePanel {
             ui.focus(tile, ui.onSurface, 16);
             tile.setOnClickListener(v -> {
                 if (selected) return;
-                ui.pressScale(tile, 0.96f);
                 v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
                 draft.palette = p;
                 render(v);
             });
             ImageView color = new ImageView(ui.context);
-            color.setBackground(ui.rounded(ui.context.getColor(p.primary), selected ? 12 : 24));
+            color.setBackground(ui.rounded(ui.context.getColor(p.primary), selected ? 12 : 20));
             color.setScaleType(ImageView.ScaleType.CENTER);
             if (selected) {
                 color.setImageResource(R.drawable.ic_check);
                 color.setImageTintList(ColorStateList.valueOf(ui.onPrimary));
             }
-            tile.addView(color, new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
+            tile.addView(color, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)));
             TextView name = ui.text(p.label, 14, selected ? ui.onPrimaryContainer : ui.onSurface, true);
             name.setGravity(Gravity.CENTER);
             name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -146,14 +150,15 @@ final class ThemePanel {
             swatches.addView(tile, cell);
         }
         body.addView(swatches);
+
         heading(body, "列表密度");
         segments(body, Appearance.DENSITIES, draft.density, choice -> draft.density = choice);
         TextView note = ui.text(switch (draft.density) {
-            case 0 -> "收起纸单摘要，点详情可查看全文。";
+            case 0 -> "收起纸单摘要，只留标题与单号，同屏更多。";
             case 2 -> "放大单号与摘要，增加行间留白。";
             default -> "保留单号与摘要，便于逐份核对。";
         }, 13, ui.onSurfaceVariant, false);
-        note.setPadding(ui.dp(6), ui.dp(9), ui.dp(6), ui.dp(16));
+        note.setPadding(ui.dp(6), ui.dp(9), ui.dp(6), ui.dp(14));
         body.addView(note);
         toggle(body, "加粗单号末 4 位", draft.highlight, checked -> draft.highlight = checked);
         toggle(body, "增强文字与选择框对比度", draft.contrast, checked -> draft.contrast = checked);
@@ -200,7 +205,7 @@ final class ThemePanel {
         box.setTextColor(ui.onSurface);
         box.setTextSize(15);
         box.setButtonTintList(ColorStateList.valueOf(ui.primary));
-        box.setPadding(ui.dp(6), ui.dp(8), ui.dp(8), ui.dp(8));
+        box.setPadding(ui.dp(12), ui.dp(8), ui.dp(10), ui.dp(8));
         box.setMinHeight(ui.dp(52));
         box.setBackground(ui.ripple(ui.surfaceLow, 18, ui.primary));
         ui.focus(box, ui.primary, 18);
@@ -215,8 +220,7 @@ final class ThemePanel {
     }
 
     private void heading(LinearLayout body, String label) {
-        TextView title = ui.text(label, 15, ui.onSurface, true);
-        if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+        TextView title = ui.heading(ui.serif(label, 16, ui.onSurface));
         title.setPadding(ui.dp(5), ui.dp(20), 0, ui.dp(9));
         body.addView(title);
     }

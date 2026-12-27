@@ -7,29 +7,63 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.StateListDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
-import android.animation.ValueAnimator;
+import android.view.ContextThemeWrapper;
 import android.view.Gravity;
-import android.view.animation.Interpolator;
-import android.view.animation.OvershootInterpolator;
-import android.view.animation.PathInterpolator;
 import android.view.View;
 import android.view.Window;
-import android.view.ContextThemeWrapper;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * 极小的 M3 Expressive 视觉层：颜色角色、圆角、按压/焦点态、字号与间距。
- * 局部配置上下文允许在不重启打印会话的情况下独立选择明暗和预览主题。
+ * 纸墨 · 印坊 5.0 设计系统的唯一入口：颜色角色、排印、形状、涟漪、焦点与系统栏。
+ *
+ * <p>颜色角色在浅/深两套纸墨基调上由四套主色派生；字体区分衬线标题（宋体韵）、
+ * 无衬线正文与等宽编码；按压、弹层与翻页动效统一走 {@link Motion}。</p>
  */
-final class M3 {
-    static final int RADIUS_M = 18;
+final class Ink {
+    static final int RADIUS_M = 16;
+    /** 分组卡片的首尾 / 中间圆角。 */
+    static final float CARD_EDGE = 22f;
+    static final float CARD_MID = 8f;
+    static final float CARD_NESTED_EDGE = 16f;
+    static final float CARD_NESTED_MID = 7f;
+    /** 按钮与输入框的胶囊圆角。 */
+    static final float PILL = 26f;
+    static final float PILL_SMALL = 22f;
+
+    static final Typeface SANS = Typeface.create("sans-serif", Typeface.NORMAL);
+    static final Typeface SANS_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    static final Typeface SANS_BOLD = Typeface.create("sans-serif", Typeface.BOLD);
+    /** 宋体韵的展示字体：报头、弹层标题、完成页主句。系统 serif 家族不含中文，29+ 直接取 Noto Serif CJK SC。 */
+    static final Typeface SERIF = loadSerif();
+    static final Typeface MONO = Typeface.create("monospace", Typeface.NORMAL);
+    static final Typeface MONO_BOLD = Typeface.create("monospace", Typeface.BOLD);
+
+    private static Typeface loadSerif() {
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                java.io.File file = new java.io.File("/system/fonts/NotoSerifCJK-Regular.ttc");
+                if (file.canRead()) {
+                    android.graphics.fonts.Font font = new android.graphics.fonts.Font.Builder(file)
+                            .setTtcIndex(2).build();
+                    android.graphics.fonts.FontFamily family =
+                            new android.graphics.fonts.FontFamily.Builder(font).build();
+                    Typeface base = new Typeface.CustomFallbackBuilder(family)
+                            .setSystemFallback("sans-serif").build();
+                    if (base != null) return Typeface.create(base, Typeface.BOLD);
+                }
+            } catch (Throwable ignored) {
+                // 设备没有这套字体时退回系统 serif。
+            }
+        }
+        return Typeface.create("serif", Typeface.BOLD);
+    }
 
     private static final View.AccessibilityDelegate BUTTON = new View.AccessibilityDelegate() {
         @Override
@@ -54,6 +88,7 @@ final class M3 {
     final int primaryContainer;
     final int onPrimaryContainer;
     final int secondary;
+    final int onSecondary;
     final int secondaryContainer;
     final int onSecondaryContainer;
     final int tertiary;
@@ -75,7 +110,7 @@ final class M3 {
 
     final Appearance style;
 
-    M3(Context base, Appearance style) {
+    Ink(Context base, Appearance style) {
         this.style = style;
         dark = style.dark(base);
         Configuration config = new Configuration(base.getResources().getConfiguration());
@@ -92,12 +127,13 @@ final class M3 {
         onSurface = color(R.color.on_surface);
         onSurfaceVariant = style.contrast ? onSurface : color(R.color.on_surface_variant);
         outline = style.contrast ? onSurface : color(R.color.outline);
-        outlineVariant = color(R.color.outline_variant);
+        outlineVariant = style.contrast ? onSurfaceVariant : color(R.color.outline_variant);
         primary = color(style.palette.primary);
         onPrimary = color(R.color.on_primary);
         primaryContainer = color(style.palette.container);
         onPrimaryContainer = color(style.palette.onContainer);
         secondary = color(R.color.secondary);
+        onSecondary = color(R.color.on_secondary);
         secondaryContainer = color(R.color.secondary_container);
         onSecondaryContainer = color(R.color.on_secondary_container);
         tertiary = color(R.color.tertiary);
@@ -117,8 +153,8 @@ final class M3 {
         onErrorContainer = color(R.color.on_error_container);
     }
 
-    static M3 of(Context context) {
-        return new M3(context, Appearance.read(context));
+    static Ink of(Context context) {
+        return new Ink(context, Appearance.read(context));
     }
 
     private int color(int id) {
@@ -129,79 +165,28 @@ final class M3 {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
 
-    /** M3 Expressive 的强调缓动：起步快、落点稳，用于页签、底栏与弹层。 */
-    static Interpolator emphasized() {
-        return new PathInterpolator(0.2f, 0f, 0f, 1f);
-    }
+    // ------------------------------------------------------------------ 动效转发
 
-    static Interpolator standard() {
-        return new PathInterpolator(0.2f, 0f, 0f, 1f);
-    }
-
-    /** M3 Expressive 的轻微按压缩放；系统关闭动画时完全不动。 */
     void pressScale(View target, float scale) {
-        if (target == null) return;
-        target.setOnTouchListener((view, event) -> {
-            if (ValueAnimator.areAnimatorsEnabled()) {
-                switch (event.getActionMasked()) {
-                    case android.view.MotionEvent.ACTION_DOWN:
-                        view.animate().cancel();
-                        view.animate().scaleX(scale).scaleY(scale)
-                                .setDuration(90).start();
-                        break;
-                    case android.view.MotionEvent.ACTION_UP:
-                    case android.view.MotionEvent.ACTION_CANCEL:
-                        view.animate().cancel();
-                        view.animate().scaleX(1f).scaleY(1f)
-                                .setDuration(180)
-                                .setInterpolator(new OvershootInterpolator(1.6f))
-                                .start();
-                        break;
-                }
-            }
-            return false;
-        });
+        Motion.pressScale(target, scale);
     }
 
-    /** 进入视图时的轻量上浮淡入，只用于整块内容出现。 */
     void enter(View target) {
-        if (!ValueAnimator.areAnimatorsEnabled() || !target.isAttachedToWindow()) {
-            target.setAlpha(1f);
-            target.setTranslationY(0f);
-            return;
-        }
-        target.setAlpha(0f);
-        target.setTranslationY(dp(12));
-        target.animate().alpha(1f).translationY(0f)
-                .setDuration(300).setInterpolator(emphasized()).start();
+        Motion.enter(target, dp(14));
     }
 
-    /** 底部操作区出现时轻轻上浮，不改变布局高度，也不阻塞点击。 */
     void reveal(View target) {
-        if (target == null || target.getVisibility() != View.VISIBLE) return;
-        target.animate().cancel();
-        if (!ValueAnimator.areAnimatorsEnabled() || !target.isAttachedToWindow()) {
-            target.setAlpha(1f);
-            target.setTranslationY(0f);
-            return;
-        }
-        target.setAlpha(0f);
-        target.setTranslationY(dp(12));
-        target.animate().alpha(1f).translationY(0f)
-                .setDuration(240).setInterpolator(emphasized()).start();
+        Motion.reveal(target, dp(12));
     }
 
-    /** 小型强调动效：用于选中标记等明确的状态切换。 */
     void pop(View target) {
-        if (!ValueAnimator.areAnimatorsEnabled()) return;
-        target.animate().cancel();
-        target.setScaleX(0.82f);
-        target.setScaleY(0.82f);
-        target.animate().scaleX(1f).scaleY(1f)
-                .setDuration(220).setInterpolator(new OvershootInterpolator(2.2f)).start();
+        Motion.pop(target);
     }
 
-    TextView text(String value, float sizeSp, int color, boolean medium) {
+    // ------------------------------------------------------------------ 排印
+
+    /** 正文与标题：strong 为无衬线粗体，其余为常规。 */
+    TextView text(CharSequence value, float sizeSp, int color, boolean strong) {
         TextView view = new TextView(context);
         view.setText(value);
         view.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
@@ -209,29 +194,68 @@ final class M3 {
         view.setTextSize(sizeSp);
         view.setTextColor(color);
         view.setIncludeFontPadding(false);
-        view.setTypeface(Typeface.create("sans-serif", medium ? Typeface.BOLD : Typeface.NORMAL));
+        view.setTypeface(strong ? SANS_BOLD : SANS);
         view.setLineSpacing(dp(2), 1f);
         return view;
     }
 
-    TextView title(String value) {
-        TextView view = text(value, 24, onSurface, true);
+    /** 中等字重（500），用于需要存在感但不抢标题的副标题。 */
+    TextView medium(CharSequence value, float sizeSp, int color) {
+        TextView view = text(value, sizeSp, color, false);
+        view.setTypeface(SANS_MEDIUM);
+        return view;
+    }
+
+    /** 报头与主句：宋体粗体，承接印刷品的编辑气质。 */
+    TextView serif(CharSequence value, float sizeSp, int color) {
+        TextView view = text(value, sizeSp, color, false);
+        view.setTypeface(SERIF);
+        // Noto Serif CJK 只有常规字重：用仿粗体得到宋体标题该有的墨量。
+        view.getPaint().setFakeBoldText(true);
+        view.setLetterSpacing(0.01f);
+        return view;
+    }
+
+    TextView heading(TextView view) {
         if (Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true);
         return view;
     }
 
-    TextView label(String value) {
-        return text(value, 12, onSurfaceVariant, true);
+    TextView title(CharSequence value) {
+        return heading(serif(value, 22, onSurface));
     }
 
-    Drawable rounded(int fill, float radiusDp) {
+    TextView label(CharSequence value) {
+        TextView view = text(value, 11.5f, onSurfaceVariant, true);
+        view.setLetterSpacing(0.06f);
+        return view;
+    }
+
+    /** 弹层与设置里的分组小标题。 */
+    TextView sectionLabel(CharSequence value) {
+        TextView view = text(value, 12.5f, onSurfaceVariant, true);
+        view.setLetterSpacing(0.05f);
+        view.setPadding(dp(6), dp(18), 0, dp(8));
+        if (Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true);
+        return view;
+    }
+
+    // ------------------------------------------------------------------ 形状
+
+    /** 纸面底纹：从暖纸到略深的纸边自上而下过渡，给整屏一点纸张的厚度。 */
+    Drawable paper() {
+        return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{surface, mix(surface, surfaceContainer, 0.55f)});
+    }
+
+    GradientDrawable rounded(int fill, float radiusDp) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(fill);
         shape.setCornerRadius(dp(radiusDp));
         return shape;
     }
 
-    Drawable corners(int color, int tl, int tr, int br, int bl) {
+    GradientDrawable corners(int color, float tl, float tr, float br, float bl) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(color);
         shape.setCornerRadii(new float[]{dp(tl), dp(tl), dp(tr), dp(tr),
@@ -239,7 +263,8 @@ final class M3 {
         return shape;
     }
 
-    Drawable strokeCorners(int fill, int tl, int tr, int br, int bl, int stroke, float widthDp) {
+    GradientDrawable strokeCorners(int fill, float tl, float tr, float br, float bl,
+                                   int stroke, float widthDp) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(fill);
         shape.setCornerRadii(new float[]{dp(tl), dp(tl), dp(tr), dp(tr),
@@ -248,7 +273,7 @@ final class M3 {
         return shape;
     }
 
-    Drawable stroked(int fill, float radiusDp, int stroke, float widthDp) {
+    GradientDrawable stroked(int fill, float radiusDp, int stroke, float widthDp) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(fill);
         shape.setCornerRadius(dp(radiusDp));
@@ -256,54 +281,55 @@ final class M3 {
         return shape;
     }
 
+    /** 有界涟漪：遮罩使用同一圆角形状，水波不会溢出卡片角。 */
     Drawable ripple(int fill, float radiusDp, int rippleColor) {
-        if (fill == Color.TRANSPARENT) {
-            // 无填充的图标和文字按钮也需要有形状的水波纹遮罩。
-            return new RippleDrawable(ColorStateList.valueOf(withAlpha(rippleColor, 0.16f)),
-                    null, rounded(Color.WHITE, radiusDp));
-        }
-        return ripple(rounded(fill, radiusDp), rippleColor);
+        GradientDrawable shape = rounded(fill, radiusDp);
+        return new RippleDrawable(ColorStateList.valueOf(withAlpha(rippleColor, 0.14f)),
+                shape, shape);
     }
 
     Drawable ripple(Drawable content, int rippleColor) {
-        return new RippleDrawable(ColorStateList.valueOf(withAlpha(rippleColor, 0.16f)),
-                content, null);
+        Drawable mask = content instanceof GradientDrawable ? content : null;
+        return new RippleDrawable(ColorStateList.valueOf(withAlpha(rippleColor, 0.14f)),
+                content, mask);
     }
 
-    TextView button(String label, boolean filled) {
+    // ------------------------------------------------------------------ 控件
+
+    TextView button(CharSequence label, boolean filled) {
         TextView view = text(label, 15, filled ? onPrimary : onPrimaryContainer, true);
         view.setGravity(Gravity.CENTER);
-        view.setMinHeight(dp(48));
-        view.setMinimumHeight(dp(48));
-        view.setPadding(dp(16), dp(9), dp(16), dp(9));
+        view.setMinHeight(dp(50));
+        view.setMinimumHeight(dp(50));
+        view.setPadding(dp(18), dp(9), dp(18), dp(9));
         view.setClickable(true);
         view.setFocusable(true);
         view.setAccessibilityDelegate(BUTTON);
-        focus(view, filled ? onPrimary : primary, 26);
+        focus(view, filled ? onPrimary : primary, PILL);
         view.setBackground(filled
-                ? ripple(primary, 26, onPrimary)
-                : ripple(primaryContainer, 26, onPrimaryContainer));
-        pressScale(view, 0.98f);
+                ? ripple(primary, PILL, onPrimary)
+                : ripple(primaryContainer, PILL, onPrimaryContainer));
+        pressScale(view, 0.97f);
         return view;
     }
 
-    /** M3 错误色按钮：只用于永久删除等不可撤销操作。 */
-    TextView dangerButton(String label) {
+    /** 错误色按钮：只用于永久删除等不可撤销操作。 */
+    TextView dangerButton(CharSequence label) {
         TextView view = text(label, 15, onError, true);
         view.setGravity(Gravity.CENTER);
-        view.setMinHeight(dp(48));
-        view.setMinimumHeight(dp(48));
-        view.setPadding(dp(16), dp(9), dp(16), dp(9));
+        view.setMinHeight(dp(50));
+        view.setMinimumHeight(dp(50));
+        view.setPadding(dp(18), dp(9), dp(18), dp(9));
         view.setClickable(true);
         view.setFocusable(true);
         view.setAccessibilityDelegate(BUTTON);
-        focus(view, onError, 26);
-        view.setBackground(ripple(error, 26, onError));
-        pressScale(view, 0.98f);
+        focus(view, onError, PILL);
+        view.setBackground(ripple(error, PILL, onError));
+        pressScale(view, 0.97f);
         return view;
     }
 
-    TextView textButton(String label) {
+    TextView textButton(CharSequence label) {
         TextView view = text(label, 14, primary, true);
         view.setGravity(Gravity.CENTER);
         view.setMinHeight(dp(48));
@@ -314,7 +340,7 @@ final class M3 {
         view.setAccessibilityDelegate(BUTTON);
         focus(view, primary, 22);
         view.setBackground(ripple(Color.TRANSPARENT, 24, primary));
-        pressScale(view, 0.97f);
+        pressScale(view, 0.96f);
         return view;
     }
 
@@ -332,24 +358,24 @@ final class M3 {
         view.setMinimumHeight(dp(48));
         view.setPadding(dp(12), dp(12), dp(12), dp(12));
         view.setBackground(ripple(Color.TRANSPARENT, 24, onSurface));
-        pressScale(view, 0.94f);
+        pressScale(view, 0.92f);
         return view;
     }
 
-    /** 弹层与设置里的分组小标题。 */
-    TextView sectionLabel(String value) {
-        TextView view = text(value, 13, onSurfaceVariant, true);
-        view.setLetterSpacing(0.02f);
-        view.setPadding(dp(6), dp(18), 0, dp(8));
-        if (Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true);
+    /** 页头圆形 tonal 图标按钮：纸面上一枚克制的墨点。 */
+    ImageView tonalIcon(int drawable, String description, int inkColor, int fill) {
+        ImageView view = icon(drawable, description);
+        view.setImageTintList(ColorStateList.valueOf(inkColor));
+        view.setBackground(ripple(fill, 22, inkColor));
         return view;
     }
 
-    TextView badge(String label, int background, int foreground) {
-        TextView view = text(label, 12, foreground, true);
+    TextView badge(CharSequence label, int background, int foreground) {
+        TextView view = text(label, 11.5f, foreground, true);
         view.setGravity(Gravity.CENTER);
-        view.setPadding(dp(9), dp(4), dp(9), dp(4));
-        view.setBackground(rounded(background, 9));
+        view.setLetterSpacing(0.02f);
+        view.setPadding(dp(8), dp(3), dp(8), dp(3));
+        view.setBackground(rounded(background, 7));
         view.setMaxLines(3);
         view.setEllipsize(android.text.TextUtils.TruncateAt.END);
         return view;
@@ -363,15 +389,31 @@ final class M3 {
         return row;
     }
 
-    static int withAlpha(int color, float alpha) {
-        return Color.argb(Math.round(Color.alpha(color) * alpha),
-                Color.red(color), Color.green(color), Color.blue(color));
-    }
-
     LinearLayout column() {
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
         return column;
+    }
+
+    View divider(int color) {
+        View line = new View(context);
+        line.setBackgroundColor(color);
+        return line;
+    }
+
+    static int withAlpha(int color, float alpha) {
+        int a = Math.round(Color.alpha(color) * alpha);
+        return Color.argb(Math.max(0, Math.min(255, a)),
+                Color.red(color), Color.green(color), Color.blue(color));
+    }
+
+    /** 两色按比例混合。 */
+    static int mix(int from, int to, float t) {
+        float f = 1f - t;
+        return Color.argb(Math.round(Color.alpha(from) * f + Color.alpha(to) * t),
+                Math.round(Color.red(from) * f + Color.red(to) * t),
+                Math.round(Color.green(from) * f + Color.green(to) * t),
+                Math.round(Color.blue(from) * f + Color.blue(to) * t));
     }
 
     boolean largeType() {
@@ -381,7 +423,7 @@ final class M3 {
     }
 
     // 焦点环画在控件内部，列表裁剪和圆角都不会把它遮住。
-    void focus(View target, int color, int radius) {
+    void focus(View target, int color, float radius) {
         StateListDrawable ring = new StateListDrawable();
         ring.addState(new int[]{android.R.attr.state_focused},
                 stroked(Color.TRANSPARENT, radius, color, 2));
@@ -391,7 +433,8 @@ final class M3 {
 
     void radio(View view) {
         view.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(host, info);
                 info.setClassName("android.widget.RadioButton");
                 info.setCheckable(true);
@@ -407,8 +450,8 @@ final class M3 {
     void segment(TextView view, int index, int count, boolean active, int idleBackground) {
         view.setSelected(active);
         view.setTextColor(active ? onPrimary : onSurfaceVariant);
-        int start = active || index == 0 ? 28 : 6;
-        int end = active || index == count - 1 ? 28 : 6;
+        float start = active || index == 0 ? 26 : 6;
+        float end = active || index == count - 1 ? 26 : 6;
         view.setBackground(ripple(corners(active ? primary : idleBackground,
                 start, end, end, start), active ? onPrimary : onSurface));
         focus(view, active ? onPrimary : primary, active ? 24 : 12);
@@ -431,6 +474,8 @@ final class M3 {
         button.setCompoundDrawablesRelative(iconDrawable(resource, tint), null, null, null);
     }
 
+    // ------------------------------------------------------------------ 系统栏
+
     void edgeToEdge(Activity activity, View root) {
         edgeToEdge(activity.getWindow(), root);
     }
@@ -452,7 +497,7 @@ final class M3 {
                             | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                             | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                             | (dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));
+                            | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));
         }
         final int left = root.getPaddingLeft();
         final int right = root.getPaddingRight();
@@ -462,7 +507,8 @@ final class M3 {
             int top = insets.getSystemWindowInsetTop();
             int bottom = insets.getSystemWindowInsetBottom();
             if (Build.VERSION.SDK_INT >= 30) {
-                bottom = Math.max(bottom, insets.getInsets(android.view.WindowInsets.Type.ime()).bottom);
+                bottom = Math.max(bottom, insets.getInsets(
+                        android.view.WindowInsets.Type.ime()).bottom);
             }
             view.setPadding(left + insets.getSystemWindowInsetLeft(), top,
                     right + insets.getSystemWindowInsetRight(), bottom);

@@ -63,8 +63,25 @@ final class DoorWatermark {
      * 不引用字体或额外资源。水印画在原页内容流之前（底层），原文字与条码始终在最上层，
      * 不会被水印遮挡。
      */
+    /** 同一门号、同一页面尺寸的水印内容流完全相同：缓存后合并 200 份只需生成几种。 */
+    private static final java.util.concurrent.ConcurrentHashMap<String, byte[]> CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     static byte[] content(String door, double boxX, double boxY, double width, double height) {
         if (door == null || door.isEmpty() || width <= 0 || height <= 0) return null;
+        String cacheKey = door + '|' + boxX + '|' + boxY + '|' + width + '|' + height;
+        byte[] cached = CACHE.get(cacheKey);
+        if (cached != null) return cached;
+        byte[] built = buildContent(door, boxX, boxY, width, height);
+        if (built != null) {
+            if (CACHE.size() > 64) CACHE.clear();
+            CACHE.putIfAbsent(cacheKey, built);
+        }
+        return built;
+    }
+
+    private static byte[] buildContent(String door, double boxX, double boxY, double width,
+                                       double height) {
         int units = 0;
         for (int i = 0; i < door.length(); i++) {
             Glyph glyph = GLYPHS.get(door.charAt(i));

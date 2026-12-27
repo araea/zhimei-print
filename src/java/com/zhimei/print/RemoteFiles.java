@@ -26,8 +26,11 @@ final class RemoteFiles {
         return code > installed ? version : "";
     }
 
+    private static final java.util.regex.Pattern VERSION =
+            java.util.regex.Pattern.compile("[0-9]{1,6}(\\.[0-9]{1,6}){2}");
+
     private static boolean validVersion(String version) {
-        return version != null && version.matches("[0-9]{1,6}(\\.[0-9]{1,6}){2}");
+        return version != null && VERSION.matcher(version).matches();
     }
 
     static String download(String version) {

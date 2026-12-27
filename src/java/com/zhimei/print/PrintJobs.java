@@ -28,13 +28,17 @@ final class PrintJobs {
         final long mtime, size;
 
         Item(Paper p) throws Exception {
+            this(p, digest(p.file));
+        }
+
+        Item(Paper p, String precomputedHash) throws Exception {
             name = p.name;
             month = p.month;
             order = p.order();
             kind = p.label;
             mtime = p.mtime;
             size = p.size;
-            hash = digest(p.file);
+            hash = precomputedHash;
             check();
         }
 
@@ -172,8 +176,12 @@ final class PrintJobs {
     static File dir(Context c) { return new File(c.getFilesDir(), "attempts"); }
     static String code(String name) { return name.substring(PREFIX.length(), PREFIX.length() + 8); }
 
+    /** 预编译：扫描时每份已打印纸单都会校验一次任务号，不能每次重新编译正则。 */
+    private static final java.util.regex.Pattern NAME_PATTERN = java.util.regex.Pattern.compile(
+            "知微-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.pdf");
+
     static boolean validName(String name) {
-        return name != null && name.matches("知微-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.pdf");
+        return name != null && NAME_PATTERN.matcher(name).matches();
     }
 
     static String digest(File f) throws Exception {
@@ -200,7 +208,42 @@ final class PrintJobs {
             HashSet<String> seen = new HashSet<>();
             for (Paper p : papers) {
                 if (!seen.add(p.name)) throw new IOException("存在同名纸单，请先核对目录");
-                job.items.add(new Item(p));
+            }
+            // 源文件指纹按份并行计算：多份合并时 4 个线程同时读盘做 SHA-256，结果顺序不变。
+            String[] hashes = new String[papers.size()];
+            if (papers.size() > 6) {
+                final java.util.concurrent.ExecutorService hashPool =
+                        java.util.concurrent.Executors.newFixedThreadPool(
+                                Math.min(4, Math.max(2,
+                                        Runtime.getRuntime().availableProcessors() >> 1)), r -> {
+                                    Thread t = new Thread(r, "pdf-hash");
+                                    t.setDaemon(true);
+                                    return t;
+                                });
+                List<java.util.concurrent.Future<String>> futures = new ArrayList<>();
+                try {
+                    for (Paper p : papers) futures.add(hashPool.submit(() -> digest(p.file)));
+                    for (int i = 0; i < papers.size(); i++) {
+                        try {
+                            hashes[i] = futures.get(i).get();
+                        } catch (java.util.concurrent.ExecutionException wrapped) {
+                            Throwable cause = wrapped.getCause();
+                            if (cause instanceof Exception) throw (Exception) cause;
+                            throw new IOException(String.valueOf(cause));
+                        }
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("准备打印被中断");
+                } finally {
+                    hashPool.shutdownNow();
+                }
+            } else {
+                for (int i = 0; i < papers.size(); i++) hashes[i] = digest(papers.get(i).file);
+            }
+            for (int i = 0; i < papers.size(); i++) {
+                Paper p = papers.get(i);
+                job.items.add(new Item(p, hashes[i]));
                 inputs.add(p.file);
                 perInput.add(pack != null ? 1 : p.copiesFor(requested, singlePageTwo));
                 doors.add(pack != null ? null
@@ -230,12 +273,18 @@ final class PrintJobs {
             } else {
                 expected = PdfMerger.merge(inputs, perInput, doors, out, progress).pages;
             }
-            try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(out, ParcelFileDescriptor.MODE_READ_ONLY);
-                 PdfRenderer pdf = new PdfRenderer(fd)) {
-                job.pages = pdf.getPageCount();
-            }
-            if (job.pages <= 0 || expected > 0 && job.pages != expected) {
-                throw new IOException("PDF 与清单页数不符");
+            if (expected > 0) {
+                // 合并与打印包在生成/解析时已核对页数，不再为了数页重新打开一次 PdfRenderer。
+                job.pages = expected;
+            } else {
+                try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(out,
+                        ParcelFileDescriptor.MODE_READ_ONLY);
+                     PdfRenderer pdf = new PdfRenderer(fd)) {
+                    job.pages = pdf.getPageCount();
+                }
+                if (job.pages <= 0) {
+                    throw new IOException("PDF 与清单页数不符");
+                }
             }
             job.hash = digest(out);
             if (pack == null && inputs.size() == 1 && perInput.get(0) == 1 && !repaired
@@ -251,11 +300,15 @@ final class PrintJobs {
     }
 
     static void checkSources(Job job) throws Exception {
+        // 源文件的内容指纹在任务开始时已整份读算；这里只核对元数据，避免把全部输入再哈希一遍。
         for (Item item : job.items) {
-            if (!item.current()) throw new IOException("纸单在准备时变化，请重新扫描");
+            if (!matches(item.file(), item.mtime, item.size)) {
+                throw new IOException("纸单在准备时变化，请重新扫描");
+            }
         }
-        if (!job.pack.isEmpty() && (!matches(job.packFile(), job.packTime, job.packSize)
-                || !job.hash.equals(digest(job.packFile())))) throw new IOException("打印包已变化");
+        if (!job.pack.isEmpty() && !matches(job.packFile(), job.packTime, job.packSize)) {
+            throw new IOException("打印包已变化");
+        }
     }
 
     static Job retry(Context c, Job old, boolean system) throws Exception {

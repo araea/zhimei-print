@@ -1,14 +1,23 @@
-# 只公开已签名的知微打印版本与清单。
+# 知微打印 5.0 云端边缘特化：只公开已签名的版本化 APK 与更新清单。
+# - ZhimeiPrint-<版本>.apk 文件名含版本、内容永不变更 → 一年 immutable，运营商与手机缓存可长期复用；
+# - latest.json 必须每次回源 → no-cache, must-revalidate；
+# - 下载通道只承载静态文件：CSP 默认拒绝一切脚本与子资源。
 @zhimeiRelease path_regexp zhimeiRelease ^/zhimei-print/(latest\.json|ZhimeiPrint-[0-9]+\.[0-9]+\.[0-9]+\.apk)$
 handle @zhimeiRelease {
 	uri strip_prefix /zhimei-print
 	root * /var/www/zhimei-print
 	header {
-		Cache-Control "no-cache"
 		X-Content-Type-Options "nosniff"
+		Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+	}
+	@zhimeiManifest path *.json
+	header @zhimeiManifest {
+		Cache-Control "no-cache, max-age=0, must-revalidate"
+		Content-Type "application/json; charset=utf-8"
 	}
 	@zhimeiApk path *.apk
 	header @zhimeiApk {
+		Cache-Control "public, max-age=31536000, immutable"
 		Content-Type "application/vnd.android.package-archive"
 		Content-Disposition "attachment"
 	}

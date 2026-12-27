@@ -9,29 +9,29 @@ import android.widget.TextView;
 
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
-/** M3 Expressive 提示卡：图标、主副文案与可选动作，用于待核对任务和权限提示。 */
+/** Material 3 Expressive 提示卡：图标、主副文案与可选动作，用于待核对任务和权限提示。 */
 final class Banner extends LinearLayout {
-    private final M3 ui;
+    private final Ink ui;
     private final TextView title;
     private final TextView body;
     private final TextView action;
     private final ImageView chevron;
 
-    Banner(M3 ui, int iconResource, int container, int onContainer) {
+    Banner(Ink ui, int iconResource, int container, int onContainer) {
         super(ui.context);
         this.ui = ui;
         setOrientation(HORIZONTAL);
         setGravity(Gravity.CENTER_VERTICAL);
         setMinimumHeight(ui.dp(56));
         setPadding(ui.dp(12), ui.dp(9), ui.dp(10), ui.dp(9));
-        setBackground(ui.ripple(ui.rounded(container, 20), onContainer));
+        setBackground(ui.ripple(container, 20, onContainer));
 
         ImageView icon = new ImageView(ui.context);
         icon.setImageResource(iconResource);
         icon.setImageTintList(android.content.res.ColorStateList.valueOf(onContainer));
         icon.setScaleType(ImageView.ScaleType.CENTER);
         icon.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
-        icon.setBackground(ui.rounded(M3.withAlpha(onContainer, 0.13f), 12));
+        icon.setBackground(ui.rounded(Ink.withAlpha(onContainer, 0.13f), 12));
         icon.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         LayoutParams iconParams = new LayoutParams(ui.dp(36), ui.dp(36));
         addView(icon, iconParams);

@@ -100,7 +100,7 @@ final class Paper {
 
     private Paper(File file, String month, String kind, String supplier, String part, int seq,
                   String board, String outbound, String deliveryNo, String direction,
-                  String summary, long created, String sourceId, BasicFileAttributes attributes) {
+                  String summary, long created, String sourceId, long mtime, long size) {
         this.file = file;
         this.name = file.getName();
         this.month = month;
@@ -118,8 +118,8 @@ final class Paper {
         this.direction = clean(direction);
         this.summary = clean(summary);
         this.created = created;
-        this.mtime = attributes.lastModifiedTime().toMillis();
-        this.size = attributes.size();
+        this.mtime = mtime;
+        this.size = size;
         this.sortTime = created > 0 ? created * 1000L : this.mtime;
         this.shiftStart = ShiftCalendar.shiftStart(this.sortTime);
         this.sortGroup = kind + '\n' + supplier + '\n' + part;
@@ -148,6 +148,7 @@ final class Paper {
         this.shiftStart = source.shiftStart;
         this.sortGroup = source.sortGroup;
         this.pageCount = source.pageCount;
+        this.searchText = source.searchText;
     }
 
     /** 复用扫描时已解析的文件名与索引字段，打印状态等可变字段保持全新。 */
@@ -168,10 +169,10 @@ final class Paper {
         } catch (IOException ignored) {
             return null;
         }
-        return from(file, month, meta, attributes);
+        return from(file, month, meta, attributes.lastModifiedTime().toMillis(), attributes.size());
     }
 
-    static Paper from(File file, String month, JSONObject meta, BasicFileAttributes attributes) {
+    static Paper from(File file, String month, JSONObject meta, long mtime, long size) {
         String name = file.getName();
         String stem = name.toLowerCase(Locale.ROOT).endsWith(".pdf")
                 ? name.substring(0, name.length() - 4) : name;
@@ -265,7 +266,7 @@ final class Paper {
             seq = 0;
         }
         return new Paper(file, month, kind, supplier, part, seq, board, outbound,
-                deliveryNo, direction, summary, created, sourceId, attributes);
+                deliveryNo, direction, summary, created, sourceId, mtime, size);
     }
 
     /** `美辰-雾灯` → 供应商 `美辰`、部位 `雾灯`；供应商名里不带 `-`。 */
@@ -297,6 +298,10 @@ final class Paper {
 
     boolean isDelivery() {
         return "delivery".equals(kind);
+    }
+
+    boolean needsPageCount() {
+        return pageCount < 0;
     }
 
     /** 读取并缓存 PDF 页数；读取失败返回 0（不触发任何额外份数）。 */
@@ -429,12 +434,20 @@ final class Paper {
 
     /** 仅在首次查找时建立。字段用换行分隔，单行查询不会跨越两个编号误命中。 */
     boolean matches(String lowerQuery) {
-        if (searchText == null) {
-            searchText = (name + "\n" + board + "\n" + outbound + "\n" + deliveryNo + "\n"
-                    + supplier + "\n" + part + "\n" + summary + "\n" + direction + "\n" + label
-                    + (seq > 0 ? "\n第" + seq + "序" : "")).toLowerCase(Locale.ROOT);
-        }
+        if (searchText == null) buildSearchText();
         return searchText.contains(lowerQuery);
+    }
+
+    private String buildSearchText() {
+        searchText = (name + "\n" + board + "\n" + outbound + "\n" + deliveryNo + "\n"
+                + supplier + "\n" + part + "\n" + summary + "\n" + direction + "\n" + label
+                + (seq > 0 ? "\n第" + seq + "序" : "")).toLowerCase(Locale.ROOT);
+        return searchText;
+    }
+
+    /** 扫描线程预建查找文本，原型缓存与本次扫描共用同一字符串，首次查找不再卡主线程。 */
+    void warmSearch() {
+        if (searchText == null) buildSearchText();
     }
 
     String summaryLine() {
@@ -461,10 +474,23 @@ final class Paper {
         return FULL.format(Instant.ofEpochMilli(when).atZone(BEIJING));
     }
 
+    private static volatile long todayCachedAt;
+    private static volatile long todayCachedEpochDay;
+
+    /** 当天日期（北京时区 epochDay）按分钟缓存，避免每次绑定都分配 ZonedDateTime。 */
+    private static long todayEpochDay(long now) {
+        long at = todayCachedAt;
+        if (at != 0 && now >= at && now - at < 60_000L) return todayCachedEpochDay;
+        long day = Instant.ofEpochMilli(now).atZone(BEIJING).toLocalDate().toEpochDay();
+        todayCachedEpochDay = day;
+        todayCachedAt = now;
+        return day;
+    }
+
     /** 列表右侧：今天只给时分，旧单给月日。 */
     String timeLabel() {
         long now = System.currentTimeMillis();
-        long today = Instant.ofEpochMilli(now).atZone(BEIJING).toLocalDate().toEpochDay();
+        long today = todayEpochDay(now);
         if (shortTime == null || today != labelDay) {
             long when = sortTime();
             long day = Instant.ofEpochMilli(when).atZone(BEIJING).toLocalDate().toEpochDay();

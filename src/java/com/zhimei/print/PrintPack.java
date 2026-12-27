@@ -46,7 +46,14 @@ final class PrintPack {
     final boolean allMembersPrinted;
     final long lastPrintedAt;
     final long pinnedUntil;
+    /** 还没打印、且当前文件仍与包内版本一致的成员数；列表与提示条直接读，不再每次分配列表。 */
+    final int currentUnprintedCount;
+    /** 包内是否有看板件配送单 / 排序单。 */
+    final boolean containsDelivery;
+    final boolean containsBoard;
     private String displayTime;
+    private String sizeText;
+    private String spokenText;
 
     private PrintPack(File file, long created, int pages, int copies, boolean singlePageTwo,
                       List<Item> items, boolean manifest, long pinnedUntil) {
@@ -65,16 +72,23 @@ final class PrintPack {
         boolean dirty = false;
         int done = 0;
         int outdated = 0;
+        int unprintedNow = 0;
+        boolean delivery = false;
+        boolean board = false;
         boolean allStatePrinted = true;
         long latestPrinted = 0;
         for (Item item : items) {
             if (item.printed) {
                 done++;
+            } else if (!item.stale && item.paper != null) {
+                unprintedNow++;
             }
             if (item.stale) {
                 outdated++;
                 dirty = true;
             }
+            if (item.isDelivery()) delivery = true;
+            else board = true;
             if (!item.statePrinted) allStatePrinted = false;
             if (item.printedAt > latestPrinted) latestPrinted = item.printedAt;
         }
@@ -84,6 +98,9 @@ final class PrintPack {
         this.printed = manifest && !items.isEmpty() && done == items.size();
         this.allMembersPrinted = manifest && !items.isEmpty() && allStatePrinted;
         this.lastPrintedAt = latestPrinted;
+        this.currentUnprintedCount = unprintedNow;
+        this.containsDelivery = delivery;
+        this.containsBoard = board;
     }
 
     /**
@@ -148,14 +165,12 @@ final class PrintPack {
 
     /** 包里是否有看板件配送单：它们永远只排 1 份，不参与 App 的份数差异提示。 */
     boolean hasDelivery() {
-        for (Item item : items) if (item.isDelivery()) return true;
-        return false;
+        return containsDelivery;
     }
 
     /** 包里是否有排序单：只有排序单会按配置的份数重复排版。 */
     boolean hasBoard() {
-        for (Item item : items) if (!item.isDelivery()) return true;
-        return false;
+        return containsBoard;
     }
 
     /** 还没打印、且当前文件仍与包内版本一致的成员；可以安全地用来「只打剩余」。 */
@@ -229,6 +244,7 @@ final class PrintPack {
     }
 
     String spoken() {
+        if (spokenText != null) return spokenText;
         StringBuilder text = new StringBuilder(title());
         if (copies > 1) {
             text.append("，打印份数 ").append(copies);
@@ -249,17 +265,20 @@ final class PrintPack {
             text.append("，缺少成员清单");
         }
         text.append("，").append(timeLabel());
-        return text.toString();
+        spokenText = text.toString();
+        return spokenText;
     }
 
     String sizeLabel() {
+        if (sizeText != null) return sizeText;
         if (size < 1024) {
-            return size + " B";
+            sizeText = size + " B";
+        } else if (size < 1024 * 1024) {
+            sizeText = String.format(Locale.CHINA, "%.0f KB", size / 1024.0);
+        } else {
+            sizeText = String.format(Locale.CHINA, "%.1f MB", size / (1024.0 * 1024.0));
         }
-        if (size < 1024 * 1024) {
-            return String.format(Locale.CHINA, "%.0f KB", size / 1024.0);
-        }
-        return String.format(Locale.CHINA, "%.1f MB", size / (1024.0 * 1024.0));
+        return sizeText;
     }
 
     String timeLabel() {

@@ -122,62 +122,89 @@ final class PdfMerger {
         int totalPages = 0;
         long totalBytes = 0;
         boolean repeated = false;
-        for (int index = 0; index < inputs.size(); index++) {
-            File input = inputs.get(index);
-            Integer rawCopies = copiesPerInput.get(index);
-            int copies = rawCopies == null ? 1 : rawCopies;
-            if (copies < 1 || copies > MAX_COPIES) {
-                throw new MergeException("打印份数须在 1 到 " + MAX_COPIES + " 之间");
+        int inputCount = inputs.size();
+        // 输入超过 6 份时把「读取 + 解析 + 水印识别」分给 4 个后台线程并行做，
+        // 页面复制与页数校验仍按原顺序在主线程完成，输出与单线程完全一致。
+        java.util.concurrent.ExecutorService pool = inputCount > 6
+                ? java.util.concurrent.Executors.newFixedThreadPool(
+                Math.min(4, Math.max(2, Runtime.getRuntime().availableProcessors() >> 1)), r -> {
+                    Thread t = new Thread(r, "pdf-merge");
+                    t.setDaemon(true);
+                    return t;
+                })
+                : null;
+        final int window = 8;
+        java.util.ArrayDeque<java.util.concurrent.Future<Prepared>> inflight =
+                new java.util.ArrayDeque<>();
+        try {
+            int submitted = 0;
+            for (int index = 0; index < inputCount; index++) {
+                if (pool != null) {
+                    final int at = index;
+                    while (submitted < inputCount && submitted < index + window) {
+                        final int slot = submitted++;
+                        inflight.add(pool.submit(() -> prepareInput(inputs.get(slot),
+                                doors != null && slot < doors.size() ? doors.get(slot) : null)));
+                    }
+                    Prepared prepared;
+                    try {
+                        prepared = inflight.poll().get();
+                    } catch (java.util.concurrent.ExecutionException wrapped) {
+                        Throwable cause = wrapped.getCause();
+                        if (cause instanceof MergeException) throw (MergeException) cause;
+                        throw new MergeException(cause.getMessage() == null
+                                ? String.valueOf(cause) : cause.getMessage(), cause);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new MergeException("合并被中断");
+                    }
+                    File input = inputs.get(index);
+                    Integer rawCopies = copiesPerInput.get(index);
+                    int copies = rawCopies == null ? 1 : rawCopies;
+                    validateCopies(copies);
+                    totalBytes += input.length();
+                    if (totalBytes > MAX_INPUT_BYTES) {
+                        throw new MergeException("所选纸单总量太大，请分批打印");
+                    }
+                    totalPages = accountPages(prepared.pages.size() * copies, totalPages, copies, repeated);
+                    repeated |= copies > 1;
+                    try {
+                        target.add(prepared.doc, prepared.pages, copies, null, prepared.overlays);
+                    } catch (MergeException error) {
+                        throw new MergeException("复制页面失败 · " + input.getName() + "：" + error.getMessage(), error);
+                    }
+                    if (progress != null) progress.onFile(index + 1, inputCount, input.getName());
+                    continue;
+                }
+                File input = inputs.get(index);
+                Integer rawCopies = copiesPerInput.get(index);
+                int copies = rawCopies == null ? 1 : rawCopies;
+                validateCopies(copies);
+                if (input == null || !input.isFile()) {
+                    throw new MergeException("纸单不存在：" + (input == null ? "" : input.getName()));
+                }
+                if (input.length() > MAX_INPUT_BYTES) {
+                    throw new MergeException("单份 PDF 太大，无法合并：" + input.getName());
+                }
+                totalBytes += input.length();
+                if (totalBytes > MAX_INPUT_BYTES) {
+                    throw new MergeException("所选纸单总量太大，请分批打印");
+                }
+                Prepared prepared = prepareInput(input,
+                        doors != null && index < doors.size() ? doors.get(index) : null);
+                totalPages = accountPages(prepared.pages.size() * copies, totalPages, copies, repeated);
+                repeated |= copies > 1;
+                try {
+                    target.add(prepared.doc, prepared.pages, copies, null, prepared.overlays);
+                } catch (MergeException error) {
+                    throw new MergeException("复制页面失败 · " + input.getName() + "：" + error.getMessage(), error);
+                }
+                if (progress != null) {
+                    progress.onFile(index + 1, inputCount, input.getName());
+                }
             }
-            if (input == null || !input.isFile()) {
-                throw new MergeException("纸单不存在：" + (input == null ? "" : input.getName()));
-            }
-            if (input.length() > MAX_INPUT_BYTES) {
-                throw new MergeException("单份 PDF 太大，无法合并：" + input.getName());
-            }
-            totalBytes += input.length();
-            if (totalBytes > MAX_INPUT_BYTES) {
-                throw new MergeException("所选纸单总量太大，请分批打印");
-            }
-            byte[] raw = repairDelivery(read(input), input.getName());
-            Doc doc;
-            try {
-                doc = Doc.parse(raw);
-            } catch (MergeException error) {
-                throw new MergeException("解析失败 · " + input.getName() + "：" + error.getMessage(), error);
-            }
-            if (doc.encrypted) {
-                throw new MergeException("PDF 已加密，无法合并：" + input.getName());
-            }
-            List<Page> pages;
-            try {
-                pages = doc.pages();
-            } catch (MergeException error) {
-                throw new MergeException("页面树读不出来 · " + input.getName() + "：" + error.getMessage(), error);
-            }
-            if (pages.isEmpty()) {
-                throw new MergeException("PDF 没有页面：" + input.getName());
-            }
-            totalPages += pages.size() * copies;
-            repeated |= copies > 1;
-            if (totalPages > MAX_PAGES) {
-                throw new MergeException(repeated
-                        ? "合并后超过 " + MAX_PAGES + " 页（含打印份数），请减少份数或分批打印"
-                        : "合并后超过 " + MAX_PAGES + " 页，请分批打印");
-            }
-            String door = doors != null && index < doors.size() ? doors.get(index) : null;
-            Map<Integer, byte[]> overlays = null;
-            if (door != null && !door.isEmpty()) {
-                overlays = watermarkOverlays(doc, pages, door);
-            }
-            try {
-                target.add(doc, pages, copies, null, overlays);
-            } catch (MergeException error) {
-                throw new MergeException("复制页面失败 · " + input.getName() + "：" + error.getMessage(), error);
-            }
-            if (progress != null) {
-                progress.onFile(index + 1, inputs.size(), input.getName());
-            }
+        } finally {
+            if (pool != null) pool.shutdownNow();
         }
         if (totalPages == 0) {
             throw new MergeException("没有可打印的页面");
@@ -198,6 +225,91 @@ final class PdfMerger {
         }
         writeAtomically(output, bytes);
         return new Result(totalPages, inputs.size(), bytes.length);
+    }
+
+    private static final class Prepared {
+        final Doc doc;
+        final List<Page> pages;
+        final Map<Integer, byte[]> overlays;
+
+        Prepared(Doc doc, List<Page> pages, Map<Integer, byte[]> overlays) {
+            this.doc = doc;
+            this.pages = pages;
+            this.overlays = overlays;
+        }
+    }
+
+    private static void validateCopies(int copies) throws MergeException {
+        if (copies < 1 || copies > MAX_COPIES) {
+            throw new MergeException("打印份数须在 1 到 " + MAX_COPIES + " 之间");
+        }
+    }
+
+    private static int accountPages(int added, int totalPages, int copies, boolean repeated)
+            throws MergeException {
+        int next = totalPages + added;
+        if (next > MAX_PAGES) {
+            throw new MergeException(repeated || copies > 1
+                    ? "合并后超过 " + MAX_PAGES + " 页（含打印份数），请减少份数或分批打印"
+                    : "合并后超过 " + MAX_PAGES + " 页，请分批打印");
+        }
+        return next;
+    }
+
+    /** 单份输入的读取、配送单补全、解析、页面树读取与水印识别（可在后台线程执行）。 */
+    private static Prepared prepareInput(File input, String door) throws MergeException {
+        if (input == null || !input.isFile()) {
+            throw new MergeException("纸单不存在：" + (input == null ? "" : input.getName()));
+        }
+        if (input.length() > MAX_INPUT_BYTES) {
+            throw new MergeException("单份 PDF 太大，无法合并：" + input.getName());
+        }
+        String inputName = input.getName();
+        byte[] raw = read(input);
+        Doc doc = null;
+        if (inputName.contains("看板件配送单")) {
+            // 配送单可能缺编号/条码：同一份解析结果直接用于补全，补全改写了再重新解析。
+            String deliveryNo = deliveryNumber(inputName);
+            if (deliveryNo != null) {
+                try {
+                    Doc parsed = Doc.parse(raw);
+                    if (!parsed.encrypted) {
+                        byte[] fixed = repairDelivery(parsed, raw, inputName, deliveryNo);
+                        if (fixed != raw) {
+                            raw = fixed;
+                        } else {
+                            doc = parsed;
+                        }
+                    }
+                } catch (Exception ignored) {
+                    doc = null;
+                }
+            }
+        }
+        if (doc == null) {
+            try {
+                doc = Doc.parse(raw);
+            } catch (MergeException error) {
+                throw new MergeException("解析失败 · " + inputName + "：" + error.getMessage(), error);
+            }
+        }
+        if (doc.encrypted) {
+            throw new MergeException("PDF 已加密，无法合并：" + inputName);
+        }
+        List<Page> pages;
+        try {
+            pages = doc.pages();
+        } catch (MergeException error) {
+            throw new MergeException("页面树读不出来 · " + inputName + "：" + error.getMessage(), error);
+        }
+        if (pages.isEmpty()) {
+            throw new MergeException("PDF 没有页面：" + inputName);
+        }
+        Map<Integer, byte[]> overlays = null;
+        if (door != null && !door.isEmpty()) {
+            overlays = watermarkOverlays(doc, pages, door);
+        }
+        return new Prepared(doc, pages, overlays);
     }
 
     private static byte[] read(File file) throws MergeException {
@@ -274,8 +386,7 @@ final class PdfMerger {
         List<Page> hits = new ArrayList<>();
         for (Page page : pages) {
             try {
-                byte[] content = pageContent(doc, page);
-                if (content != null && containsSummary(content)) hits.add(page);
+                if (pageHasSummary(doc, page.contents, 0)) hits.add(page);
             } catch (MergeException ignored) {
                 // 不支持的过滤器只影响识别，最后仍有末页兜底。
             }
@@ -290,11 +401,50 @@ final class PdfMerger {
         return overlays.isEmpty() ? null : overlays;
     }
 
+    private static final byte[] SUMMARY_HEX =
+            "96f64ef66c47603b".getBytes(StandardCharsets.US_ASCII);
+
+    /** 逐流识别「零件汇总」页：不解码后再拼接整页字节，省掉每页一次 ByteArrayOutputStream 拷贝。 */
+    private static boolean pageHasSummary(Doc doc, Obj object, int depth) throws MergeException {
+        if (object == null) return false;
+        if (depth > 16) throw new MergeException("页面内容层级过深");
+        Obj value = doc.resolve(object);
+        if (value instanceof PStream) {
+            return containsSummary(doc.decode((PStream) value));
+        }
+        if (value instanceof PArray) {
+            for (Obj item : ((PArray) value).items) {
+                if (pageHasSummary(doc, item, depth + 1)) return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean containsSummary(byte[] content) {
         if (contains(content, SUMMARY_TEXT)) return true;
-        // 兼容用十六进制字符串写 Unicode 的生成器。
-        String text = new String(content, StandardCharsets.ISO_8859_1).toLowerCase(Locale.ROOT);
-        return text.contains("96f64ef66c47603b");
+        // 兼容用十六进制字符串写 Unicode 的生成器：直接在字节上做大小写无关匹配，
+        // 不再把整页内容复制成 String 再 toLowerCase（合并 200 份时这里占一半以上耗时）。
+        return containsAsciiIgnoreCase(content, SUMMARY_HEX);
+    }
+
+    private static boolean containsAsciiIgnoreCase(byte[] haystack, byte[] lowerNeedle) {
+        int n = haystack.length;
+        int m = lowerNeedle.length;
+        if (m == 0 || n < m) return false;
+        byte first = lowerNeedle[0];
+        byte firstUpper = (byte) (first >= 'a' && first <= 'z' ? first - 32 : first);
+        outer:
+        for (int i = 0; i <= n - m; i++) {
+            byte b = haystack[i];
+            if (b != first && b != firstUpper) continue;
+            for (int j = 1; j < m; j++) {
+                byte h = haystack[i + j];
+                if (h >= 'A' && h <= 'Z') h = (byte) (h + 32);
+                if (h != lowerNeedle[j]) continue outer;
+            }
+            return true;
+        }
+        return false;
     }
 
     private static double[] pageBox(Doc doc, Page page) {
@@ -337,6 +487,16 @@ final class PdfMerger {
             if (doc.encrypted) {
                 return raw;
             }
+            return repairDelivery(doc, raw, fileName, deliveryNo);
+        } catch (Exception error) {
+            // 补全是兜底增强：解析不了时保留原文件，让后续打印流程照旧处理。
+            return raw;
+        }
+    }
+
+    /** 已解析好的文档直接补全，避免合并路径把同一份配送单解析两次。 */
+    private static byte[] repairDelivery(Doc doc, byte[] raw, String fileName, String deliveryNo) {
+        try {
             List<Page> pages = doc.pages();
             Map<Integer, byte[]> overrides = new HashMap<>();
             byte[] title = "看板件配送单".getBytes(StandardCharsets.UTF_16BE);
@@ -355,7 +515,6 @@ final class PdfMerger {
             target.add(doc, pages, 1, overrides);
             return target.write();
         } catch (Exception error) {
-            // 补全是兜底增强：解析不了时保留原文件，让后续打印流程照旧处理。
             return raw;
         }
     }
@@ -727,8 +886,8 @@ final class PdfMerger {
                     .getBytes(StandardCharsets.US_ASCII)));
             objects.put(infoId, info);
 
-            ByteArrayOutputStream out = new ByteArrayOutputStream(256 * 1024);
-            writeAscii(out, "%PDF-1.7\n");
+            Out out = new Out(256 * 1024);
+            out.ascii("%PDF-1.7\n");
             out.write('%');
             out.write(0xE2);
             out.write(0xE3);
@@ -745,43 +904,147 @@ final class PdfMerger {
                     object = PNull.I;
                 }
                 offsets[id] = out.size();
-                writeAscii(out, id + " 0 obj\n");
+                out.number(id);
+                out.ascii(" 0 obj\n");
                 writeObject(out, object);
-                writeAscii(out, "\nendobj\n");
+                out.ascii("\nendobj\n");
             }
             long xref = out.size();
-            writeAscii(out, "xref\n0 " + (maxId + 1) + "\n");
-            writeAscii(out, "0000000000 65535 f \n");
+            out.ascii("xref\n0 ");
+            out.number(maxId + 1);
+            out.ascii("\n0000000000 65535 f \n");
             for (int id = 1; id <= maxId; id++) {
-                writeAscii(out, pad10(offsets[id]) + " 00000 n \n");
+                out.offsetLine(offsets[id]);
             }
-            ByteArrayOutputStream trailer = new ByteArrayOutputStream();
-            writeAscii(trailer, "trailer\n<< /Size " + (maxId + 1)
-                    + " /Root " + catalogId + " 0 R /Info " + infoId + " 0 R");
+            out.ascii("trailer\n<< /Size ");
+            out.number(maxId + 1);
+            out.ascii(" /Root ");
+            out.number(catalogId);
+            out.ascii(" 0 R /Info ");
+            out.number(infoId);
+            out.ascii(" 0 R /ID [<");
             byte[] id = randomId();
-            writeAscii(trailer, " /ID [<" + hex(id) + "><" + hex(id) + ">] >>\nstartxref\n"
-                    + xref + "\n%%EOF\n");
-            out.write(trailer.toByteArray(), 0, trailer.size());
+            out.hex(id);
+            out.ascii("><");
+            out.hex(id);
+            out.ascii(">] >>\nstartxref\n");
+            out.number(xref);
+            out.ascii("\n%%EOF\n");
             return out.toByteArray();
-        }
-
-        private static String pad10(long value) {
-            String text = Long.toString(value);
-            StringBuilder out = new StringBuilder(10);
-            for (int i = text.length(); i < 10; i++) {
-                out.append('0');
-            }
-            return out.append(text).toString();
         }
 
         private static byte[] randomId() {
             byte[] id = new byte[16];
-            new java.security.SecureRandom().nextBytes(id);
+            RANDOM.nextBytes(id);
             return id;
         }
     }
 
-    private static void writeObject(ByteArrayOutputStream out, Obj object) throws MergeException {
+    private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
+
+    /** 无同步、免临时数组的 PDF 字节缓冲；写出阶段不再为每个记号分配小对象。 */
+    private static final class Out extends ByteArrayOutputStream {
+        Out(int size) {
+            super(size);
+        }
+
+        @Override
+        public void write(int b) {
+            int c = count;
+            if (c == buf.length) grow(1);
+            buf[c] = (byte) b;
+            count = c + 1;
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) {
+            if ((off | len | (b.length - (len + off)) | (off + len)) < 0) {
+                throw new IndexOutOfBoundsException();
+            }
+            int need = count + len;
+            if (need > buf.length) grow(len);
+            System.arraycopy(b, off, buf, count, len);
+            count = need;
+        }
+
+        private void grow(int extra) {
+            int old = buf.length;
+            int want = count + extra;
+            int next = old + (old >> 1) + 16;
+            if (next < want) next = want;
+            if (next < 0) next = Integer.MAX_VALUE;
+            buf = java.util.Arrays.copyOf(buf, next);
+        }
+
+        /** 直接按 ASCII 写字符串（调用方只传 ASCII 字面量或数字文本）。 */
+        void ascii(String text) {
+            int len = text.length();
+            int need = count + len;
+            if (need > buf.length) grow(len);
+            byte[] b = buf;
+            int c = count;
+            for (int i = 0; i < len; i++) b[c + i] = (byte) text.charAt(i);
+            count = c + len;
+        }
+
+        /** 十进制整数逐位写入，替代 Integer.toString 与 getBytes。 */
+        void number(long value) {
+            if (value == 0) {
+                write('0');
+                return;
+            }
+            if (value < 0) {
+                write('-');
+                value = -value;
+            }
+            int digits = 0;
+            for (long probe = value; probe > 0; probe /= 10) digits++;
+            if (count + digits > buf.length) grow(digits);
+            int c = count + digits;
+            while (value > 0) {
+                buf[--c] = (byte) ('0' + value % 10);
+                value /= 10;
+            }
+            count += digits;
+        }
+
+        /** xref 行：10 位偏移 + " 00000 n \n"（共 20 字节）。 */
+        void offsetLine(long offset) {
+            int c = count;
+            if (c + 20 > buf.length) grow(20);
+            byte[] b = buf;
+            for (int i = 9; i >= 0; i--) {
+                b[c + i] = (byte) ('0' + offset % 10);
+                offset /= 10;
+            }
+            b[c + 10] = ' ';
+            b[c + 11] = '0';
+            b[c + 12] = '0';
+            b[c + 13] = '0';
+            b[c + 14] = '0';
+            b[c + 15] = '0';
+            b[c + 16] = ' ';
+            b[c + 17] = 'n';
+            b[c + 18] = ' ';
+            b[c + 19] = '\n';
+            count = c + 20;
+        }
+
+        void hex(byte[] bytes) {
+            int need = count + bytes.length * 2;
+            if (need > buf.length) grow(bytes.length * 2);
+            byte[] b = buf;
+            int c = count;
+            for (byte value : bytes) {
+                int v = value & 0xFF;
+                b[c++] = (byte) HEX[v >>> 4];
+                b[c++] = (byte) HEX[v & 15];
+            }
+            count = c;
+        }
+    }
+
+    private static void writeObject(Out out, Obj object) throws MergeException {
         if (object instanceof PStream) {
             PStream stream = (PStream) object;
             PDict dict = new PDict();
@@ -792,9 +1055,9 @@ final class PdfMerger {
             }
             dict.put("Length", new PNumber(String.valueOf(stream.data.length)));
             writeDict(out, dict);
-            writeAscii(out, "\nstream\n");
+            out.ascii("\nstream\n");
             out.write(stream.data, 0, stream.data.length);
-            writeAscii(out, "\nendstream");
+            out.ascii("\nendstream");
             return;
         }
         if (object instanceof PDict) {
@@ -804,45 +1067,45 @@ final class PdfMerger {
         } else if (object instanceof PName) {
             writeName(out, ((PName) object).name);
         } else if (object instanceof PString) {
-            writeAscii(out, "<" + hex(((PString) object).bytes) + ">");
+            out.write('<');
+            out.hex(((PString) object).bytes);
+            out.write('>');
         } else if (object instanceof PRef) {
-            writeAscii(out, ((PRef) object).num + " 0 R");
+            out.number(((PRef) object).num);
+            out.ascii(" 0 R");
         } else if (object instanceof PNumber) {
-            writeAscii(out, ((PNumber) object).raw);
+            out.ascii(((PNumber) object).raw);
         } else if (object instanceof PBool) {
-            writeAscii(out, ((PBool) object).value ? "true" : "false");
+            out.ascii(((PBool) object).value ? "true" : "false");
         } else {
-            writeAscii(out, "null");
+            out.ascii("null");
         }
     }
 
-    private static void writeDict(ByteArrayOutputStream out, PDict dict) throws MergeException {
-        writeAscii(out, "<<");
+    private static void writeDict(Out out, PDict dict) throws MergeException {
+        out.ascii("<<");
         for (Map.Entry<String, Obj> entry : dict.map.entrySet()) {
             writeName(out, entry.getKey());
-            writeAscii(out, " ");
+            out.write(' ');
             writeObject(out, entry.getValue() == null ? PNull.I : entry.getValue());
-            writeAscii(out, " ");
+            out.write(' ');
         }
-        writeAscii(out, ">>");
+        out.ascii(">>");
     }
 
-    private static void writeArray(ByteArrayOutputStream out, PArray array) throws MergeException {
-        writeAscii(out, "[");
+    private static void writeArray(Out out, PArray array) throws MergeException {
+        out.write('[');
         for (int i = 0; i < array.items.size(); i++) {
-            if (i > 0) {
-                writeAscii(out, " ");
-            }
+            if (i > 0) out.write(' ');
             writeObject(out, array.items.get(i));
         }
-        writeAscii(out, "]");
+        out.write(']');
     }
 
-    private static void writeName(ByteArrayOutputStream out, String name) {
+    private static void writeName(Out out, String name) {
         out.write('/');
-        byte[] raw = name.getBytes(StandardCharsets.ISO_8859_1);
-        for (byte value : raw) {
-            int c = value & 0xFF;
+        for (int i = 0; i < name.length(); i++) {
+            int c = name.charAt(i) & 0xFF;
             if (c < 33 || c > 126 || c == '#' || c == '(' || c == ')' || c == '<'
                     || c == '>' || c == '[' || c == ']' || c == '{' || c == '}'
                     || c == '/' || c == '%') {
@@ -855,27 +1118,14 @@ final class PdfMerger {
         }
     }
 
-    private static void writeAscii(ByteArrayOutputStream out, String text) {
-        byte[] bytes = text.getBytes(StandardCharsets.US_ASCII);
-        out.write(bytes, 0, bytes.length);
-    }
-
     private static final char[] HEX = "0123456789abcdef".toCharArray();
 
-    private static String hex(byte[] bytes) {
-        StringBuilder text = new StringBuilder(bytes.length * 2);
-        for (byte value : bytes) {
-            int c = value & 0xFF;
-            text.append(HEX[c >>> 4]).append(HEX[c & 15]);
-        }
-        return text.toString();
-    }
+    private static final java.time.format.DateTimeFormatter PDF_DATE =
+            java.time.format.DateTimeFormatter.ofPattern("'D:'yyyyMMddHHmmss", Locale.CHINA)
+                    .withZone(java.time.ZoneId.of("Asia/Shanghai"));
 
     private static String pdfDate(long millis) {
-        java.text.SimpleDateFormat format =
-                new java.text.SimpleDateFormat("'D:'yyyyMMddHHmmss", Locale.CHINA);
-        format.setTimeZone(java.util.TimeZone.getTimeZone("Asia/Shanghai"));
-        return format.format(new java.util.Date(millis)) + "+08'00'";
+        return PDF_DATE.format(java.time.Instant.ofEpochMilli(millis)) + "+08'00'";
     }
 
     // ------------------------------------------------------------------ 对象模型

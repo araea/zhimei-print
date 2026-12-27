@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # GitHub 已发布的 APK 先经签名、版本、摘要核验，再上传并由 HTTPS 回读。
+# 云端边缘（Caddy）路由支持原子替换与失败回滚；发布后校验缓存与类型响应头。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 host="${ZHIMEI_SSH_HOST:-bot}"
@@ -20,23 +21,29 @@ gh release view "v$version" --repo araea/zhimei-print --json isDraft,isPrereleas
 jq -n --arg name "$version" --argjson code "$code" --argjson size "$size" --arg sha "$sha" \
     '{package:"com.zhimei.print", versionName:$name, versionCode:$code, size:$size, sha256:$sha}' >build/latest.json
 
+# 1) 边缘路由：先写临时文件 → 校验 Caddy 配置 → 备份旧路由后原子替换 → reload；任何一步失败都回滚。
 ssh "$host" 'set -eu
 route=/etc/caddy/routes/36-zhimei-print.caddy
 install -d -m 0755 /var/www/zhimei-print
-if test -e "$route"; then cmp "$route" -; exit; fi
+if test -e "$route" && cmp -s "$route" -; then exit 0; fi
 tmp=$(mktemp /etc/caddy/routes/.zhimei.XXXXXXXX)
-trap '\''rm -f "$tmp"'\'' EXIT
+backup=$(mktemp /etc/caddy/routes/.zhimei-old.XXXXXXXX)
+trap '\''rm -f "$tmp" "$backup"'\'' EXIT
 cat > "$tmp"
 chown root:caddy "$tmp"
 chmod 640 "$tmp"
+had_old=0
+if test -e "$route"; then cp -p "$route" "$backup"; had_old=1; fi
 mv "$tmp" "$route"
 if ! caddy validate --envfile /etc/caddy/edge.env --config /etc/caddy/Caddyfile >/dev/null 2>&1 ||
    ! systemctl reload caddy; then
-    rm -f "$route"
-    echo "路由验证失败，已撤回新增配置" >&2
+    if test "$had_old" = 1; then mv "$backup" "$route"; else rm -f "$route"; fi
+    systemctl reload caddy >/dev/null 2>&1 || true
+    echo "路由验证失败，已还原原配置" >&2
     exit 1
 fi' <deploy/36-zhimei-print.caddy
 
+# 2) 版本化 APK：上传到临时文件、校验摘要、原子改名；同名文件必须字节一致。
 ssh "$host" "set -eu
 cd $dir
 tmp=\$(mktemp .apk.XXXXXXXX)
@@ -46,6 +53,8 @@ echo '$sha  '\"\$tmp\" | sha256sum -c -
 chmod 644 \"\$tmp\"
 if test -f $apk; then cmp $apk \"\$tmp\"; else mv \"\$tmp\" $apk; fi" <"build/$apk"
 curl -fsS --retry 2 --max-time 30 "$base/$apk" | cmp - "build/$apk"
+
+# 3) 更新清单：flock 串行、版本只增不减、原子替换后公网回读一致。
 ssh "$host" "set -eu
 cd $dir
 exec 9>.publish.lock
@@ -57,4 +66,14 @@ python3 -c 'import os,json; assert not os.path.exists(\"latest.json\") or json.l
 chmod 644 \"\$tmp\"
 mv \"\$tmp\" latest.json" <build/latest.json
 curl -fsS --retry 2 --max-time 30 "$base/latest.json" | cmp - build/latest.json
+
+# 4) 云端特化验收：清单 no-cache、APK 一年 immutable、类型正确。
+curl -fsSI --retry 2 --max-time 30 "$base/latest.json" | tr -d '\r' |
+    grep -qi '^cache-control: no-cache, max-age=0, must-revalidate$'
+curl -fsSI --retry 2 --max-time 30 "$base/$apk" | tr -d '\r' |
+    grep -qi '^cache-control: public, max-age=31536000, immutable$'
+curl -fsSI --retry 2 --max-time 30 "$base/$apk" | tr -d '\r' |
+    grep -qi '^content-type: application/vnd.android.package-archive$'
+curl -fsSI --retry 2 --max-time 30 "$base/$apk" | tr -d '\r' |
+    grep -qi "^content-security-policy: default-src 'none'; frame-ancestors 'none'$"
 echo "已发布 $apk"

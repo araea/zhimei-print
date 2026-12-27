@@ -38,6 +38,8 @@ final class PaperStore {
     private static long cachedStateSize;
     private static Object cachedStateKey;
     private static StateView cachedState;
+    /** 最近一次完整扫描得到的快照；目录与状态文件签名一致时可直接复用。 */
+    private static Snapshot cachedSnapshot;
 
     /** 共享状态只读视图：未变化时复用解析树，避免每次扫描重新解析上百条 JSON。 */
     private static final class StateView {
@@ -138,6 +140,83 @@ final class PaperStore {
         return root.isDirectory() || root.mkdirs();
     }
 
+    /**
+     * 快速通道：目录、月份子目录、打印包目录与状态/索引文件的元数据都没变时，
+     * 直接返回上一次完整扫描的快照（不做 900+ 次文件 stat）。
+     *
+     * @return 可复用的缓存快照；签名不一致或尚无缓存时返回 null
+     */
+    static Snapshot peek() {
+        synchronized (LOCK) {
+            Snapshot cached = cachedSnapshot;
+            if (cached == null || cached.sig == null) return null;
+            try {
+                return cached.sig.equals(quickSig(root(), cached.subdirs)) ? cached : null;
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+    }
+
+    private static String[] subdirsOf(File[] children) {
+        if (children == null) return new String[0];
+        List<String> dirs = new ArrayList<>();
+        for (File child : children) {
+            if (child.isHidden()) continue;
+            if (child.isDirectory()) dirs.add(child.getAbsolutePath());
+        }
+        String[] out = dirs.toArray(new String[0]);
+        java.util.Arrays.sort(out);
+        return out;
+    }
+
+    /**
+     * 目录与状态文件的轻量签名：只做 1 次根目录 stat、每个子目录 1 次 stat 与状态/索引文件 2 次 stat，
+     * 不再 readdir 整个月份目录（900+ 项的 FUSE 列目录比这慢两个数量级）。
+     */
+    private static String quickSig(File root, String[] subdirs) {
+        StringBuilder sb = new StringBuilder(160);
+        sb.append(root.getAbsolutePath()).append('|').append(root.lastModified()).append('|');
+        for (String dir : subdirs) {
+            sb.append(dir).append('@');
+            try {
+                sb.append(statTimeMs(android.system.Os.stat(dir)));
+            } catch (Exception missing) {
+                sb.append('-');
+            }
+            sb.append(';');
+        }
+        sb.append('|');
+        appendStamp(sb, new File(root, STATE_NAME));
+        appendStamp(sb, new File(root, PaperIndex.FILE_NAME));
+        return sb.toString();
+    }
+
+    private static long statTimeMs(android.system.StructStat st) {
+        if (android.os.Build.VERSION.SDK_INT >= 27) {
+            return st.st_mtim.tv_sec * 1000L + st.st_mtim.tv_nsec / 1_000_000L;
+        }
+        return st.st_mtime * 1000L;
+    }
+
+    private static void appendStamp(StringBuilder sb, File file) {
+        String path = file.getAbsolutePath();
+        sb.append(path).append('@');
+        if (android.os.Build.VERSION.SDK_INT >= 27) {
+            try {
+                android.system.StructStat st = android.system.Os.stat(path);
+                sb.append(statTimeMs(st)).append(':').append(st.st_size).append(':')
+                        .append(st.st_ino);
+            } catch (Exception missing) {
+                sb.append("-");
+            }
+        } else {
+            long modified = file.lastModified();
+            sb.append(modified <= 0 ? "-" : modified + ":" + file.length());
+        }
+        sb.append(';');
+    }
+
     static Snapshot scan() throws Exception {
         synchronized (LOCK) {
             File root = root();
@@ -155,6 +234,8 @@ final class PaperStore {
             ScanChanges changes = new ScanChanges();
             File[] children = root.listFiles();
             if (children == null) throw new IllegalStateException("无法列出纸单目录");
+            String[] subdirs = subdirsOf(children);
+            String sig = quickSig(root, subdirs);
             for (File child : children) {
                 if (child.isHidden()) {
                     continue;
@@ -176,6 +257,7 @@ final class PaperStore {
                         if (paper == null) continue;
                         JSONObject entry = view.fileEntries.get(paper.name);
                         readState(paper, entry, changes);
+                        paper.warmSearch();
                         all.add(paper);
                         if (byName.put(paper.name, paper) != null) {
                             throw new IllegalStateException("存在同名纸单，无法区分：" + paper.name);
@@ -186,6 +268,7 @@ final class PaperStore {
                     if (paper == null) continue;
                     JSONObject entry = view.fileEntries.get(paper.name);
                     readState(paper, entry, changes);
+                    paper.warmSearch();
                     all.add(paper);
                     if (byName.put(paper.name, paper) != null) {
                         throw new IllegalStateException("存在同名纸单，无法区分：" + paper.name);
@@ -225,18 +308,49 @@ final class PaperStore {
                 return Long.compare(right.created, left.created);
             });
             if (changes.dirty()) {
-                flushScanChanges(root, changes, byName.keySet(), packs, now);
+                flushScanChanges(root, view, changes, byName.keySet(), packs, now);
             }
-            return new Snapshot(unprinted, printed, packs, index);
+            Snapshot snapshot = new Snapshot(unprinted, printed, packs, index, sig, subdirs, now);
+            cachedSnapshot = snapshot;
+            return snapshot;
         }
     }
 
 
-    /** 未打印排序单在扫描线程预读页数，结果写回原型缓存避免重复解析。 */
+    /**
+     * 未打印排序单在扫描线程预读页数，结果写回原型缓存避免重复解析。
+     * 新到一大批（例如 900+ 份）时用 4 个线程并行读页数，冷扫描不再被单线程循环拖慢。
+     */
     private static void warmPageCounts(List<Paper> unprinted, Map<String, CachedPaper> cache) {
+        List<Paper> need = new ArrayList<>();
         for (Paper paper : unprinted) {
-            if (paper.isDelivery()) continue;
-            paper.pages();
+            if (paper.isDelivery() || !paper.needsPageCount()) continue;
+            need.add(paper);
+        }
+        if (need.size() > 6) {
+            java.util.concurrent.ExecutorService pool =
+                    java.util.concurrent.Executors.newFixedThreadPool(
+                            Math.min(4, Math.max(2,
+                                    Runtime.getRuntime().availableProcessors() >> 1)), r -> {
+                                Thread t = new Thread(r, "pdf-pages");
+                                t.setDaemon(true);
+                                return t;
+                            });
+            List<java.util.concurrent.Future<?>> futures = new ArrayList<>();
+            try {
+                for (Paper paper : need) futures.add(pool.submit(paper::pages));
+                for (java.util.concurrent.Future<?> future : futures) future.get();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } catch (Exception ignored) {
+                // pages() 自带失败兜底；个别任务异常不影响其余页数。
+            } finally {
+                pool.shutdownNow();
+            }
+        } else {
+            for (Paper paper : need) paper.pages();
+        }
+        for (Paper paper : unprinted) {
             CachedPaper cached = cache.get(paper.file.getAbsolutePath());
             if (cached != null) cached.prototype.adoptPageCount(paper);
         }
@@ -250,16 +364,29 @@ final class PaperStore {
     /** 同一文件版本与索引版本下复用上次解析好的身份字段，只重新套用打印状态。 */
     private static Paper paperFor(File file, String month, PaperIndex index,
                                   Map<String, CachedPaper> nextCache) {
-        BasicFileAttributes attributes;
-        try {
-            attributes = Files.readAttributes(file.toPath(), BasicFileAttributes.class);
-            if (!attributes.isRegularFile()) return null;
-        } catch (Exception ignored) {
-            return null;
-        }
-        long mtime = attributes.lastModifiedTime().toMillis();
-        long size = attributes.size();
+        // 直接走一次 stat 系统调用（比 Files.readAttributes 少一层对象与 Path 分配），
+        // 修改时间保留毫秒精度，与共享状态文件里的 mtime 精确对应。
+        long mtime;
+        long size;
         String path = file.getAbsolutePath();
+        if (android.os.Build.VERSION.SDK_INT >= 27) {
+            try {
+                android.system.StructStat st = android.system.Os.stat(path);
+                if ((st.st_mode & android.system.OsConstants.S_IFMT)
+                        != android.system.OsConstants.S_IFREG) {
+                    return null;
+                }
+                mtime = statTimeMs(st);
+                size = st.st_size;
+            } catch (Exception ignored) {
+                return null;
+            }
+        } else {
+            // Android 8.0 的 StructStat 没有纳秒字段：退回带毫秒精度的 File 属性。
+            mtime = file.lastModified();
+            size = file.length();
+            if (mtime <= 0 || !file.isFile()) return null;
+        }
         CachedPaper cached = PROTOTYPES.get(path);
         if (cached != null && cached.mtime == mtime && cached.size == size
                 && cached.indexStamp == index.stamp && cached.month.equals(month)) {
@@ -267,8 +394,9 @@ final class PaperStore {
             nextCache.put(path, cached);
             return copy;
         }
-        Paper prototype = Paper.from(file, month, index.get(file.getName()), attributes);
+        Paper prototype = Paper.from(file, month, index.get(file.getName()), mtime, size);
         if (prototype == null) return null;
+        prototype.warmSearch();
         nextCache.put(path, new CachedPaper(mtime, size, index.stamp, month, prototype));
         return prototype.copyForScan();
     }
@@ -369,6 +497,44 @@ final class PaperStore {
         int marked;
         int skipped;
         final List<String> skippedNames = new ArrayList<>();
+        /** 撤销所需：每个已写入条目的旧值（null 表示原先不存在）与写入后的状态。 */
+        final Map<String, JSONObject> previous = new HashMap<>();
+        final Map<String, Long> afterPrintedAt = new HashMap<>();
+        final Map<String, Boolean> afterManual = new HashMap<>();
+    }
+
+    /**
+     * 撤销一次人工标记：仅恢复自那次写入后没有被别的操作改过的条目，
+     * 原先不存在的条目直接移除，原先存在的恢复为写入前的完整内容。
+     */
+    static int undoMark(MarkResult result) throws Exception {
+        if (result == null || result.previous.isEmpty()) return 0;
+        synchronized (LOCK) {
+            File root = root();
+            JSONObject state = load(root);
+            JSONObject files = ensureFiles(state);
+            int restored = 0;
+            boolean dirty = false;
+            for (Map.Entry<String, JSONObject> item : result.previous.entrySet()) {
+                String name = item.getKey();
+                JSONObject current = files.optJSONObject(name);
+                if (current == null) continue;
+                Long afterAt = result.afterPrintedAt.get(name);
+                Boolean afterManual = result.afterManual.get(name);
+                if (afterAt == null || current.optLong("printed_at", 0) != afterAt
+                        || current.optBoolean("manual_unprinted", false)
+                        != (afterManual != null && afterManual)) {
+                    continue;
+                }
+                JSONObject before = item.getValue();
+                if (before == null) files.remove(name);
+                else files.put(name, new JSONObject(before.toString()));
+                restored++;
+                dirty = true;
+            }
+            if (dirty) save(root, state);
+            return restored;
+        }
     }
 
     /**
@@ -408,6 +574,10 @@ final class PaperStore {
                         continue;
                     }
                 }
+                // 记录写入前的旧条目，供「撤销」精确还原。
+                JSONObject before = files.optJSONObject(paper.name);
+                result.previous.put(paper.name,
+                        before == null ? null : new JSONObject(before.toString()));
                 // 人工改动清除旧任务所有权，晚到的旧任务不得撤销这次选择。
                 JSONObject entry = entryFor(paper, now);
                 entry.put(PrintVersion.SHA256, hash);
@@ -415,6 +585,8 @@ final class PaperStore {
                 entry.put("manual_unprinted", !printed);
                 entry.put("source", source);
                 files.put(paper.name, entry);
+                result.afterPrintedAt.put(paper.name, entry.optLong("printed_at", 0));
+                result.afterManual.put(paper.name, entry.optBoolean("manual_unprinted", false));
                 result.marked++;
                 dirty = true;
             }
@@ -735,9 +907,11 @@ final class PaperStore {
      * 只有扫描发现状态需要更新（补录内容指纹、认回同内容版本或回收过期条目）时
      * 才重新载入可写状态并落盘；平时扫描只读缓存，不重写状态文件。
      */
-    private static void flushScanChanges(File root, ScanChanges changes, Set<String> seenFiles,
-                                         List<PrintPack> packs, long now) throws Exception {
-        JSONObject state = load(root);
+    private static void flushScanChanges(File root, StateView view, ScanChanges changes,
+                                         Set<String> seenFiles, List<PrintPack> packs, long now)
+            throws Exception {
+        // 通常状态文件自读取以来未变，直接改刚解析好的树并落盘，省去第二次整份解析。
+        JSONObject state = view != null && view.root != null ? view.root : load(root);
         JSONObject files = ensureFiles(state);
         JSONObject storedPacks = ensurePacks(state);
         for (Map.Entry<String, EntryPatch> item : changes.patches.entrySet()) {
@@ -834,7 +1008,7 @@ final class PaperStore {
         File target = new File(root, STATE_NAME);
         File temporary = new File(root, STATE_NAME + ".tmp-" + android.os.Process.myPid()
                 + "-" + System.nanoTime());
-        byte[] raw = state.toString(2).getBytes(StandardCharsets.UTF_8);
+        byte[] raw = state.toString().getBytes(StandardCharsets.UTF_8);
         try (FileOutputStream out = new FileOutputStream(temporary)) {
             out.write(raw);
             out.getFD().sync();
@@ -851,6 +1025,7 @@ final class PaperStore {
             cachedState = null;
             cachedStatePath = null;
         }
+        cachedSnapshot = null;
     }
 
     private static boolean pdfName(File file) {
@@ -871,11 +1046,37 @@ final class PaperStore {
         final boolean keepDaysKnown;
         /** 本轮扫描凭内容指纹认回的已打印记录数（文件时间被重写但内容一致）。 */
         final int reconciled;
+        /** 扫描开始时的目录/状态签名，供 peek() 判断能否直接复用。 */
+        final String sig;
+        /** 扫描时根目录下的子目录（绝对路径，已排序），peek() 据此只做少量 stat。 */
+        final String[] subdirs;
+        /** 预计算聚合：主线程刷新不再遍历 900+ 纸单与 70+ 打印包。 */
+        final int unprintedBoards;
+        final int unprintedDeliveries;
+        final int unprintedOther;
+        final Paper earliestUnprinted;
+        final int printedShiftCount;
+        final long latestPrintedAt;
+        final List<Paper> recentPrinted;
+        final int eligiblePrintedCount;
+        final long eligiblePrintedBytes;
+        final long printedBytes;
+        final int totalPacks;
+        final int pendingPacks;
+        final int pendingPackItems;
+        final int remainingPackItems;
+        /** 覆盖当前全部未打印排序单且无旧版的唯一打印包。 */
+        final PrintPack coveringPack;
+        /** 界面相关内容摘要：两次扫描内容相同则无需刷新列表。 */
+        final long contentKey;
 
-        Snapshot(List<Paper> unprinted, List<Paper> printed, List<PrintPack> packs, PaperIndex index) {
+        Snapshot(List<Paper> unprinted, List<Paper> printed, List<PrintPack> packs,
+                 PaperIndex index, String sig, String[] subdirs, long now) {
             this.unprinted = unprinted;
             this.printed = printed;
             this.packs = packs;
+            this.sig = sig;
+            this.subdirs = subdirs;
             int reconciledCount = 0;
             for (Paper paper : printed) {
                 if (paper.contentVerified) reconciledCount++;
@@ -887,6 +1088,147 @@ final class PaperStore {
             this.indexPackCount = index.packCount();
             this.keepDays = index.keepDays >= 0 ? index.keepDays : 0;
             this.keepDaysKnown = index.keepDays >= 0;
+
+            long key = 0xcbf29ce484222325L;
+            int boards = 0;
+            int deliveries = 0;
+            int other = 0;
+            Paper earliest = null;
+            for (Paper p : unprinted) {
+                if (p.isDelivery()) deliveries++;
+                else if ("board".equals(p.kind)) boards++;
+                else other++;
+                if (earliest == null || p.sortTime < earliest.sortTime) earliest = p;
+                key = mixPaper(key, p);
+            }
+            this.unprintedBoards = boards;
+            this.unprintedDeliveries = deliveries;
+            this.unprintedOther = other;
+            this.earliestUnprinted = earliest;
+
+            long shiftStart = ShiftCalendar.currentShiftStart(now);
+            long shiftEnd = ShiftCalendar.shiftEnd(shiftStart);
+            int shiftCount = 0;
+            long latest = 0;
+            int eligibleCount = 0;
+            long eligibleBytes = 0;
+            long printedTotalBytes = 0;
+            Paper[] top = new Paper[4];
+            int topCount = 0;
+            for (Paper p : printed) {
+                long when = p.printedAt > 0 ? p.printedAt : p.mtime;
+                if (when >= shiftStart && when < shiftEnd) shiftCount++;
+                if (when > latest) latest = when;
+                printedTotalBytes += p.size;
+                if (p.printed && !p.manualUnprinted && p.printedAt > 0) {
+                    eligibleCount++;
+                    eligibleBytes += p.size;
+                }
+                int at = topCount;
+                while (at > 0) {
+                    Paper prev = top[at - 1];
+                    long prevWhen = prev.printedAt > 0 ? prev.printedAt : prev.mtime;
+                    if (prevWhen >= when) break;
+                    if (at < 4) top[at] = prev;
+                    at--;
+                }
+                if (at < 4) {
+                    top[at] = p;
+                    if (topCount < 4) topCount++;
+                }
+                key = mixPaper(key, p);
+            }
+            this.printedShiftCount = shiftCount;
+            this.latestPrintedAt = latest;
+            this.eligiblePrintedCount = eligibleCount;
+            this.eligiblePrintedBytes = eligibleBytes;
+            this.printedBytes = printedTotalBytes;
+            List<Paper> recent = new ArrayList<>(topCount);
+            for (int i = 0; i < topCount; i++) recent.add(top[i]);
+            this.recentPrinted = recent;
+
+            int pending = 0;
+            int pendingItems = 0;
+            int remaining = 0;
+            for (PrintPack pack : packs) {
+                if (!pack.printed && pack.manifest) {
+                    pending++;
+                    pendingItems += pack.count();
+                    remaining += pack.currentUnprintedCount;
+                }
+                key = mix(key, pack.name.hashCode());
+                key = mix(key, pack.mtime);
+                key = mix(key, pack.size);
+                key = mix(key, pack.created);
+                key = mix(key, pack.pages);
+                key = mix(key, (pack.printed ? 1 : 0) | (pack.stale ? 2 : 0)
+                        | (pack.manifest ? 4 : 0) | (pack.allMembersPrinted ? 8 : 0));
+                key = mix(key, pack.staleCount);
+                key = mix(key, pack.printedCount);
+                key = mix(key, pack.currentUnprintedCount);
+                for (PrintPack.Item item : pack.items) {
+                    key = mix(key, item.name.hashCode());
+                    key = mix(key, (item.printed ? 1 : 0) | (item.stale ? 2 : 0)
+                            | (item.pinned ? 4 : 0) | (item.statePrinted ? 8 : 0));
+                    key = mix(key, item.mtime);
+                    key = mix(key, item.size);
+                }
+            }
+            this.totalPacks = packs.size();
+            this.pendingPacks = pending;
+            this.pendingPackItems = pendingItems;
+            this.remainingPackItems = remaining;
+            this.coveringPack = findCovering(unprinted, packs);
+            key = mix(key, (long) (index.error == null ? 0 : index.error.hashCode()));
+            key = mix(key, index.updatedAt);
+            key = mix(key, index.keepDays);
+            key = mix(key, index.size());
+            key = mix(key, index.packCount());
+            this.contentKey = key;
+        }
+
+        private static long mix(long hash, long value) {
+            hash ^= value;
+            return hash * 0x100000001b3L;
+        }
+
+        private static long mixPaper(long key, Paper p) {
+            key = mix(key, p.name.hashCode());
+            key = mix(key, p.mtime);
+            key = mix(key, p.size);
+            key = mix(key, p.sortTime);
+            key = mix(key, p.seq);
+            key = mix(key, (p.printed ? 1 : 0) | (p.manualUnprinted ? 2 : 0)
+                    | (p.updatedAfterPrint ? 4 : 0) | (p.contentVerified ? 8 : 0));
+            key = mix(key, p.printedAt);
+            key = mix(key, p.pinnedUntil);
+            key = mix(key, p.receipt.hashCode());
+            key = mix(key, p.summary.hashCode());
+            return key;
+        }
+
+        boolean sameContent(Snapshot other) {
+            return other != null && contentKey == other.contentKey;
+        }
+
+        private static PrintPack findCovering(List<Paper> unprinted, List<PrintPack> packs) {
+            if (unprinted.isEmpty() || packs.isEmpty()) return null;
+            for (PrintPack pack : packs) {
+                if (!pack.manifest || pack.printed || pack.stale || pack.printedCount > 0) continue;
+                Set<String> names = new HashSet<>();
+                for (PrintPack.Item item : pack.items) names.add(item.name);
+                if (names.size() != pack.count()) continue;
+                boolean covers = true;
+                for (Paper paper : unprinted) {
+                    if (paper.isDelivery()) continue;
+                    if (!names.remove(paper.name)) {
+                        covers = false;
+                        break;
+                    }
+                }
+                if (covers) return pack;
+            }
+            return null;
         }
     }
 }

@@ -1,3 +1,14 @@
+## 5.0.0
+
+**「纸墨 · 印坊」设计系统、自绘票签、撤销墨条，以及快照秒级复用与并行合并。** 详见 [5.0 设计与体验](docs/redesign-5.0.md)。
+
+- **设计系统**：`M3` 重写为 `Ink`（颜色角色/排印/形状/涟漪）+ `Motion`（按阻尼比与刚度解析求值的 Material 3 Expressive 弹簧）+ `Notice`（应用内墨条）。四套主色与浅/深主题重算对比度，`tools/check_contrast.py` 全部通过 WCAG 2.2 AA。宋体报头直接加载系统 Noto Serif CJK SC（29+），正文无衬线，单号等宽且末四位加粗；整屏加一层浅纸面渐变。
+- **自绘票签**：`DocumentRow / PrintedFolderRow / PrintedShiftRow / PackHubRow` 删除，替换为单 View Canvas 绘制的 `PaperSlipView / FolderSlipView / ShiftHeaderView / PackSlipView`。左侧「序」印一眼读出第几序，选中变成墨色打印序号；标题只留供应商·部位；配送单不再重复「配送单」徽标；文件夹子行只标类别；搜索命中片段朱批高亮；大字号用 `StaticLayout` 纵向重排。
+- **分段页签**：轨道与底片自绘，底片随滑动连续移动并在中段拉伸 16%，底部墨色短横指示当前页；两个原生 RadioButton 保留读屏语义。
+- **体验**：人工标记已打印/改回未打印/手动标记后出现墨条「撤销」，精确还原写入前状态；未打印页查找/多选胶囊与列表之间留白更宽松；完成页宋体主句、数字滚动到位、清理汇总缓存；弹层宋体标题与 260/200ms 进出场；主题面板重排。
+- **性能**：`PaperStore.peek()` 4 次 stat 签名命中直接复用内存快照（27.8–38.2 ms → 0.075 ms，≈ 380–500×），后台 stale-while-revalidate 复核且内容相同不刷新列表；`Snapshot` 预计算计数、最近 4 份、可清理字节、覆盖整包与内容摘要；`PaperPreview` 内存 LRU + 磁盘 JPEG 缓存（二次打开 > 600×）；票签 measure 约 50–140×、每行视图 11 → 1；`PdfMerger` 逐流水印识别、水印缓存、`Out` 缓冲与 4 线程并行预处理（200 份 341–352 ms → 82.5–127.6 ms），`PrintJobs` 并行指纹与页数跳过重数；`PrintJobs.validName` 预编译；`Paper.timeLabel` 按分钟缓存；共享状态紧凑 JSON 落盘。
+- **验证**：`./test.sh`（新增 `ParallelMergeTest`，9 份输入覆盖并行合并路径）与 `tools/check_contrast.py` 全部通过；`./build.sh` 产出 214 KB 正式签名 APK（versionCode 40 / versionName 5.0.0）并安装 PLZ110 复核。
+
 ## 4.0.1
 
 **真机复核修正：已打印页首次查找不再崩溃，67 个打印包的列表改用可回收行。**

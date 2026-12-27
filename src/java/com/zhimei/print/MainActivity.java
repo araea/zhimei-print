@@ -77,14 +77,15 @@ public final class MainActivity extends Activity {
     private final SimpleDateFormat clock =
             new SimpleDateFormat("HH:mm", Locale.CHINA);
 
-    private M3 ui;
+    private Ink ui;
     private FrameLayout root;
     private TextView overview;
     private long scannedAt;
     private PrintPack fullPack;
     private TextView status;
     private ImageView refresh;
-    private M3Loader progress;
+    private InkLoader progress;
+    private Notice snack;
     private Banner notice;
     private Banner jobBanner;
     private LinearLayout banners;
@@ -114,6 +115,7 @@ public final class MainActivity extends Activity {
     private boolean marking;
     private final Set<String> protectedPaperNames = new HashSet<>();
     private final Set<String> protectedPackNames = new HashSet<>();
+    private int protectedVersion;
     /** 已打印页文件夹展开状态；按「班次开始时间|类型键」记忆，重扫与换页不丢。 */
     private final Set<String> expandedPrintedFolders = new LinkedHashSet<>();
     /** 查找结果里临时收起的文件夹；查询词变化时清空，让匹配结果默认展开。 */
@@ -134,7 +136,7 @@ public final class MainActivity extends Activity {
     private ScrollView emptyScroll;
     private LinearLayout empty;
     private ImageView emptyIcon;
-    private M3Loader emptyLoader;
+    private InkLoader emptyLoader;
     private TextView emptyTitle;
     private TextView emptyBody;
     private TextView emptyAction;
@@ -185,7 +187,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        ui = M3.of(this);
+        ui = Ink.of(this);
         mergePreferred = getPreferences(MODE_PRIVATE).getBoolean("merge", true);
         printCopies = Math.max(1, Math.min(
                 getPreferences(MODE_PRIVATE).getInt("copies", 1), PdfMerger.MAX_COPIES));
@@ -259,7 +261,7 @@ public final class MainActivity extends Activity {
         search = null;
         clearSearch = null;
         activePage = null;
-        ui = M3.of(this);
+        ui = Ink.of(this);
         buildUi();
         setContentView(root);
         ui.edgeToEdge(this, root);
@@ -371,12 +373,13 @@ public final class MainActivity extends Activity {
         ImageView packStripChevron;
         TextView packStripTitle;
         TextView packStripBody;
+        int packStripKey = Integer.MIN_VALUE;
         ListView list;
         LinearLayout stateHost;
         ScrollView emptyScroll;
         LinearLayout empty;
         ImageView emptyIcon;
-        M3Loader emptyLoader;
+        InkLoader emptyLoader;
         TextView emptyTitle;
         TextView emptyBody;
         TextView emptyAction;
@@ -472,7 +475,7 @@ public final class MainActivity extends Activity {
                 ? pages[TAB_PRINTED].searching : restoreSearching[TAB_PRINTED];
         restoreSearching[TAB_UNPRINTED] = restoreSearching[TAB_PRINTED] = false;
         root = new FrameLayout(this);
-        root.setBackgroundColor(ui.surface);
+        root.setBackground(ui.paper());
         LinearLayout page = ui.column();
         FrameLayout.LayoutParams pageParams = match();
         pageParams.gravity = Gravity.CENTER_HORIZONTAL;
@@ -511,7 +514,7 @@ public final class MainActivity extends Activity {
         page.addView(bannerHost, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
         pager = new SwipePager(this);
-        pager.setBackgroundColor(ui.surface);
+        pager.setBackgroundColor(Color.TRANSPARENT);
         pager.setListener(new SwipePager.Listener() {
             @Override
             public void onPageScrolled(float progress) {
@@ -558,10 +561,27 @@ public final class MainActivity extends Activity {
                 updateSelection();
             }
         });
+        snack = new Notice(this, ui, root);
+        snack.setLiftSource(this::noticeLift);
         displayTab();
         root.post(() -> {
             if (root != null) restorePositions();
         });
+    }
+
+    /** 提示条浮在底栏上方；没有底栏时贴近底部。 */
+    private int noticeLift() {
+        if (activePage != null && activePage.bottomOuter != null
+                && activePage.bottomOuter.getVisibility() == View.VISIBLE
+                && activePage.bottomOuter.getHeight() > 0) {
+            return activePage.bottomOuter.getHeight();
+        }
+        return 0;
+    }
+
+    private void notifyAction(String message, String actionLabel, Runnable action) {
+        if (snack != null) snack.show(message, actionLabel, action);
+        else toast(message);
     }
 
     private boolean canStartPageSwipe(float rawX, float rawY) {
@@ -577,7 +597,6 @@ public final class MainActivity extends Activity {
 
     private void buildPage(PageUi p) {
         p.root = ui.column();
-        p.root.setBackgroundColor(ui.surface);
 
         p.searchBar = ui.row();
         p.searchBar.setPadding(ui.dp(14), 0, ui.dp(14), ui.dp(8));
@@ -592,19 +611,27 @@ public final class MainActivity extends Activity {
         p.root.addView(p.packStrip, stripParams);
 
         p.listSection = ui.row();
-        p.listSection.setPadding(ui.dp(14), 0, ui.dp(14), 0);
-        p.overview = ui.text("", 13, ui.onSurfaceVariant, true);
-        p.overview.setPadding(ui.dp(5), ui.dp(4), 0, ui.dp(8));
+        p.listSection.setPadding(ui.dp(14), 0, ui.dp(14), ui.dp(2));
+        p.overview = ui.text("", 12.5f, ui.onSurfaceVariant, false);
+        p.overview.setPadding(ui.dp(5), ui.dp(2), 0, ui.dp(4));
         if (Build.VERSION.SDK_INT >= 28) p.overview.setAccessibilityHeading(true);
         p.listSection.addView(p.overview, flex());
         p.findPending = ui.textButton("查找");
-        p.findPending.setPadding(ui.dp(8), 0, ui.dp(6), 0);
+        p.findPending.setTextSize(13);
+        p.findPending.setMinHeight(ui.dp(42));
+        p.findPending.setMinimumHeight(ui.dp(42));
+        p.findPending.setPadding(ui.dp(10), 0, ui.dp(12), 0);
+        p.findPending.setBackground(ui.ripple(ui.surfaceContainer, 20, ui.primary));
         ui.startIcon(p.findPending, R.drawable.ic_search, ui.primary);
         p.findPending.setContentDescription("查找纸单");
         p.findPending.setOnClickListener(v -> openSearch(p));
         p.listSection.addView(p.findPending);
         p.bulkAction = ui.textButton("多选");
-        p.bulkAction.setPadding(ui.dp(8), 0, ui.dp(6), 0);
+        p.bulkAction.setTextSize(13);
+        p.bulkAction.setMinHeight(ui.dp(42));
+        p.bulkAction.setMinimumHeight(ui.dp(42));
+        p.bulkAction.setPadding(ui.dp(10), 0, ui.dp(12), 0);
+        p.bulkAction.setBackground(ui.ripple(ui.surfaceContainer, 20, ui.primary));
         ui.startIcon(p.bulkAction, R.drawable.ic_select_all, ui.primary);
         p.bulkAction.setContentDescription("多选已打印纸单");
         p.bulkAction.setOnClickListener(v -> {
@@ -619,12 +646,14 @@ public final class MainActivity extends Activity {
         p.root.addView(contentHost, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f));
 
         p.list = new ListView(this);
-        p.list.setDivider(null);
+        p.list.setDivider(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        p.list.setDividerHeight(ui.dp(2));
         p.list.setSelector(android.R.color.transparent);
         p.list.setItemsCanFocus(true);
         p.list.setClipToPadding(false);
         int side = ui.dp(14);
-        p.list.setPadding(side, 0, side, ui.dp(18));
+        // 列表顶部留 10dp：概览行的「查找 / 多选」胶囊不贴着第一张纸单。
+        p.list.setPadding(side, ui.dp(10), side, ui.dp(18));
         p.list.setCacheColorHint(Color.TRANSPARENT);
         p.list.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         p.list.setScrollingCacheEnabled(false);
@@ -633,7 +662,6 @@ public final class MainActivity extends Activity {
         contentHost.addView(p.list, match());
 
         p.stateHost = ui.column();
-        p.stateHost.setBackgroundColor(ui.surface);
         p.stateHost.setVisibility(View.GONE);
         p.emptyScroll = new ScrollView(this);
         p.emptyScroll.setFillViewport(true);
@@ -654,54 +682,50 @@ public final class MainActivity extends Activity {
         p.root.addView(p.bottomOuter, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
     }
 
+    private ImageView headerButton(int resource, String description) {
+        ImageView view = ui.tonalIcon(resource, description, ui.onSurface, ui.surfaceContainer);
+        view.setMinimumWidth(ui.dp(42));
+        view.setMinimumHeight(ui.dp(42));
+        view.setPadding(ui.dp(9), ui.dp(9), ui.dp(9), ui.dp(9));
+        return view;
+    }
+
     private View buildHeader() {
         LinearLayout top = ui.row();
-        top.setPadding(ui.dp(16), ui.dp(9), ui.dp(10), ui.dp(10));
+        top.setPadding(ui.dp(16), ui.dp(10), ui.dp(10), ui.dp(10));
         ImageView mark = new ImageView(this);
         mark.setImageResource(R.drawable.ic_print);
         mark.setScaleType(ImageView.ScaleType.CENTER);
         mark.setImageTintList(ColorStateList.valueOf(ui.onPrimary));
-        mark.setBackground(ui.corners(ui.primary, 16, 16, 6, 16));
-        mark.setElevation(ui.dp(1));
+        mark.setBackground(ui.corners(ui.primary, 15, 15, 5, 15));
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         if (!ui.largeType()) {
             top.addView(mark, new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)));
         }
         LinearLayout titles = ui.column();
-        titles.setPadding(ui.largeType() ? 0 : ui.dp(11), 0, 0, 0);
+        titles.setPadding(ui.largeType() ? 0 : ui.dp(12), 0, 0, 0);
         titles.addView(ui.title("知微打印"));
         status = ui.text("正在扫描…", 12, ui.onSurfaceVariant, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        status.setPadding(0, ui.dp(2), 0, 0);
+        status.setPadding(0, ui.dp(3), 0, 0);
         titles.addView(status);
         top.addView(titles, flex());
 
         FrameLayout slot = new FrameLayout(this);
-        refresh = ui.icon(R.drawable.ic_refresh, "重新扫描纸单目录");
-        refresh.setBackground(ui.ripple(ui.surfaceContainer, 22, ui.onSurface));
-        refresh.setMinimumWidth(ui.dp(42));
-        refresh.setMinimumHeight(ui.dp(42));
-        refresh.setPadding(ui.dp(9), ui.dp(9), ui.dp(9), ui.dp(9));
+        refresh = headerButton(R.drawable.ic_refresh, "重新扫描纸单目录");
         slot.addView(refresh, match());
-        progress = new M3Loader(ui.context, ui.primary);
+        progress = new InkLoader(ui.context, ui.primary);
         progress.setVisibility(View.GONE);
         slot.addView(progress, new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
-        top.addView(slot, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+        top.addView(slot, new LinearLayout.LayoutParams(ui.dp(46), ui.dp(46)));
         if (!ui.largeType()) {
-            ImageView appearance = ui.icon(R.drawable.ic_appearance, "主题与阅读");
-            appearance.setBackground(ui.ripple(ui.surfaceContainer, 22, ui.onSurface));
-            appearance.setMinimumWidth(ui.dp(42));
-            appearance.setMinimumHeight(ui.dp(42));
-            appearance.setPadding(ui.dp(9), ui.dp(9), ui.dp(9), ui.dp(9));
+            ImageView appearance = headerButton(R.drawable.ic_appearance, "主题与阅读");
             appearance.setOnClickListener(v -> showAppearance());
-            top.addView(appearance, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+            top.addView(appearance, new LinearLayout.LayoutParams(ui.dp(46), ui.dp(46)));
         }
-        ImageView settings = ui.icon(R.drawable.ic_settings, "设置与诊断");
-        settings.setBackground(ui.ripple(ui.surfaceContainer, 22, ui.onSurface));
-        settings.setMinimumWidth(ui.dp(42));
-        settings.setMinimumHeight(ui.dp(42));
-        settings.setPadding(ui.dp(9), ui.dp(9), ui.dp(9), ui.dp(9));
+        ImageView settings = headerButton(R.drawable.ic_settings, "设置与诊断");
         settings.setOnClickListener(view -> showSettings());
-        top.addView(settings, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+        top.addView(settings, new LinearLayout.LayoutParams(ui.dp(46), ui.dp(46)));
         return top;
     }
 
@@ -740,8 +764,8 @@ public final class MainActivity extends Activity {
     /** 打印包入口收紧为页内一条上下文提示，不再占用独立页签。 */
     private LinearLayout buildPackStrip(PageUi p) {
         LinearLayout strip = ui.row();
-        strip.setMinimumHeight(ui.dp(48));
-        strip.setPadding(ui.dp(10), ui.dp(7), ui.dp(6), ui.dp(7));
+        strip.setMinimumHeight(ui.dp(52));
+        strip.setPadding(ui.dp(10), ui.dp(8), ui.dp(6), ui.dp(8));
         strip.setFocusable(true);
         strip.setClickable(true);
         strip.setBackground(ui.ripple(ui.surfaceContainer, 18, ui.onSurface));
@@ -784,15 +808,15 @@ public final class MainActivity extends Activity {
 
     private void buildSearch(PageUi p) {
         p.searchField = ui.row();
-        p.searchField.setBackground(ui.rounded(ui.surfaceContainer, 25));
+        p.searchField.setBackground(ui.stroked(ui.surfaceLow, 24, ui.outlineVariant, 1f));
         p.searchBar.addView(p.searchField, flex());
         EditText input = new EditText(ui.context);
         input.setSingleLine();
         input.setOnFocusChangeListener((v, focused) -> {
             if (p.searchField != null) {
                 p.searchField.setBackground(focused
-                        ? ui.stroked(ui.surfaceLow, 25, ui.primary, 1.5f)
-                        : ui.rounded(ui.surfaceContainer, 25));
+                        ? ui.stroked(ui.surfaceLow, 24, ui.primary, 1.6f)
+                        : ui.stroked(ui.surfaceLow, 24, ui.outlineVariant, 1f));
             }
             if (limitedHeight && activePage == p) updateSelection();
         });
@@ -924,13 +948,13 @@ public final class MainActivity extends Activity {
         int inset = ui.dp(22);
         icon.setPadding(inset, inset, inset, inset);
         slot.addView(icon, new FrameLayout.LayoutParams(ui.dp(92), ui.dp(92), Gravity.CENTER));
-        M3Loader loader = new M3Loader(ui.context, ui.primary);
+        InkLoader loader = new InkLoader(ui.context, ui.primary);
         loader.setVisibility(View.GONE);
         slot.addView(loader, new FrameLayout.LayoutParams(ui.dp(44), ui.dp(44), Gravity.CENTER));
         box.addView(slot, new LinearLayout.LayoutParams(ui.dp(92), ui.dp(92)));
-        TextView title = ui.text("还没有纸单", 21, ui.onSurface, true);
+        TextView title = ui.serif("还没有纸单", 22, ui.onSurface);
         title.setGravity(Gravity.CENTER);
-        title.setPadding(0, ui.dp(16), 0, 0);
+        title.setPadding(0, ui.dp(18), 0, 0);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         box.addView(title);
         TextView body = ui.text("知微推送后，PDF 会出现在 Download/知微纸单。", 13.5f,
@@ -959,11 +983,12 @@ public final class MainActivity extends Activity {
         LinearLayout bottom = ui.column();
         bottom.setBackground(ui.strokeCorners(ui.surfaceLow, 28, 28, 0, 0,
                 ui.outlineVariant, 0.8f));
-        bottom.setElevation(ui.dp(4));
+        bottom.setElevation(ui.dp(6));
         bottom.setClipToOutline(true);
         bottom.setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(10));
         bottom.setVisibility(View.GONE);
         TextView selectHint = ui.textButton("");
+        selectHint.setTextSize(13.5f);
         selectHint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         selectHint.setGravity(Gravity.CENTER_VERTICAL);
         selectHint.setPadding(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(5));
@@ -1087,6 +1112,28 @@ public final class MainActivity extends Activity {
             }
         }
         io.execute(() -> {
+            // 快速通道（stale-while-revalidate）：目录与状态文件签名未变时直接复用内存快照，
+            // 界面先拿到数据；后台照常完整复核一遍，内容相同就不触发任何列表刷新。
+            PaperStore.Snapshot quick = PaperStore.peek();
+            if (quick != null) {
+                final List<PrintJobs.Job> pendingQuick = PrintJobs.pending(this);
+                main.post(() -> {
+                    if (ticket != generation || isFinishing()) return;
+                    if (snapshot == null || !snapshot.sameContent(quick)) {
+                        pendingJobs = pendingQuick;
+                        refreshProtected();
+                        for (PageUi page : pages) if (page != null) page.dirty = true;
+                        snapshot = quick;
+                        scannedAt = System.currentTimeMillis();
+                        pruneSelection();
+                        updateHeader();
+                    }
+                    // 快速命中即代表扫描完成；完整复核留在 IO 线程安静进行。
+                    main.removeCallbacks(showScanProgress);
+                    scanProgressVisible = false;
+                    bindScanControls();
+                });
+            }
             String error = null;
             List<PrintJobs.Job> pending = PrintJobs.pending(this);
             PaperStore.Snapshot next = null;
@@ -1108,13 +1155,21 @@ public final class MainActivity extends Activity {
                 recordError = finalError;
                 pendingJobs = finalPending;
                 refreshProtected();
-                for (PageUi page : pages) if (page != null) page.dirty = true;
+                boolean unchanged = finalNext != null && snapshot != null
+                        && snapshot.sameContent(finalNext);
                 if (finalNext != null) {
-                    snapshot = finalNext;
-                    scannedAt = System.currentTimeMillis();
-                    pruneSelection();
-                    if (finalNext.reconciled > 0) {
-                        toast("已按内容保留 " + finalNext.reconciled + " 份已打印记录");
+                    if (!unchanged) {
+                        for (PageUi page : pages) if (page != null) page.dirty = true;
+                        snapshot = finalNext;
+                        scannedAt = System.currentTimeMillis();
+                        pruneSelection();
+                        if (finalNext.reconciled > 0) {
+                            toast("已按内容保留 " + finalNext.reconciled + " 份已打印记录");
+                        }
+                    } else {
+                        // 内容未变：只更新快照引用（新签名、本班统计）与扫描时间，不重建列表。
+                        snapshot = finalNext;
+                        scannedAt = System.currentTimeMillis();
                     }
                 } else {
                     snapshot = null;
@@ -1183,7 +1238,54 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private PaperStore.Snapshot packStatsSnapshot;
+    private int packStatsVersion = -1;
+    private int packCleanableCount;
+    private PaperStore.Snapshot cleanSummarySnapshot;
+    private int cleanSummaryVersion = -1;
+    private int cleanSummaryTotal;
+    private long cleanSummaryBytes;
+    private long cleanSummaryPrintedBytes;
+
+    /** 完成页的清理汇总按快照与保护名单版本缓存，查找输入等刷新不再反复遍历已打印列表。 */
+    private void ensureCleanSummary() {
+        if (snapshot == null) {
+            cleanSummaryTotal = 0;
+            cleanSummaryBytes = 0;
+            cleanSummaryPrintedBytes = 0;
+            return;
+        }
+        if (cleanSummarySnapshot == snapshot && cleanSummaryVersion == protectedVersion) return;
+        long now = System.currentTimeMillis();
+        List<Paper> papers = Cleanup.papers(snapshot, 0, now, protectedPaperNames);
+        List<PrintPack> packs = Cleanup.packs(snapshot, 0, now, protectedPaperNames,
+                protectedPackNames);
+        cleanSummaryTotal = papers.size() + packs.size();
+        cleanSummaryBytes = Cleanup.bytes(papers, packs);
+        cleanSummaryPrintedBytes = Cleanup.printedBytes(snapshot);
+        cleanSummarySnapshot = snapshot;
+        cleanSummaryVersion = protectedVersion;
+    }
+
+    /** 可清理打印包数按快照与保护名单版本缓存，切页与普通刷新不再遍历包内成员。 */
+    private int cleanablePackCount() {
+        if (snapshot == null) return 0;
+        if (packStatsSnapshot == snapshot && packStatsVersion == protectedVersion) {
+            return packCleanableCount;
+        }
+        long now = System.currentTimeMillis();
+        int count = 0;
+        for (PrintPack pack : snapshot.packs) {
+            if (Cleanup.cleanablePack(pack, now, protectedPaperNames, protectedPackNames)) count++;
+        }
+        packStatsSnapshot = snapshot;
+        packStatsVersion = protectedVersion;
+        packCleanableCount = count;
+        return count;
+    }
+
     private void refreshProtected() {
+        protectedVersion++;
         protectedPaperNames.clear();
         protectedPackNames.clear();
         for (PrintJobs.Job job : pendingJobs) {
@@ -1213,16 +1315,11 @@ public final class MainActivity extends Activity {
         pagerTabs.setTab(TAB_UNPRINTED, unprintedCount, "未打印，共 " + unprintedCount + " 份");
         pagerTabs.setTab(TAB_PRINTED, printedCount, "已打印，共 " + printedCount + " 份");
         fullPack = coveringPack();
-        if (tab == TAB_UNPRINTED && snapshot != null && unprintedCount > 0) {
-            int deliveries = 0;
-            int boards = 0;
-            for (Paper paper : snapshot.unprinted) {
-                if (paper.isDelivery()) deliveries++;
-                else if ("board".equals(paper.kind)) boards++;
-            }
-            int other = unprintedCount - deliveries - boards;
-            overview.setText(statsOverview(snapshot.unprinted.get(0).timeLabel(),
-                    boards, deliveries, other));
+        if (tab == TAB_UNPRINTED && snapshot != null && unprintedCount > 0
+                && snapshot.earliestUnprinted != null) {
+            overview.setText(statsOverview(snapshot.earliestUnprinted.timeLabel(),
+                    snapshot.unprintedBoards, snapshot.unprintedDeliveries,
+                    snapshot.unprintedOther));
         }
 
         notice.setVisibility(storageError != null || recordError != null ? View.VISIBLE : View.GONE);
@@ -1521,13 +1618,10 @@ public final class MainActivity extends Activity {
         emptyScroll.setVisibility(complete ? View.GONE : View.VISIBLE);
 
         if (complete) {
-            long now = System.currentTimeMillis();
-            List<Paper> allPapers = Cleanup.papers(snapshot, 0, now, protectedPaperNames);
-            List<PrintPack> allPacks = Cleanup.packs(snapshot, 0, now, protectedPaperNames,
-                    protectedPackNames);
-            int cleanTotal = allPapers.size() + allPacks.size();
-            long cleanBytes = Cleanup.bytes(allPapers, allPacks);
-            long printedBytes = Cleanup.printedBytes(snapshot);
+            ensureCleanSummary();
+            int cleanTotal = cleanSummaryTotal;
+            long cleanBytes = cleanSummaryBytes;
+            long printedBytes = cleanSummaryPrintedBytes;
             int days = Cleanup.defaultDays(snapshot);
             boolean autoOff = snapshot.keepDaysKnown && snapshot.keepDays == 0;
             String daysLabel = autoOff ? "自动清理已关闭"
@@ -1539,7 +1633,7 @@ public final class MainActivity extends Activity {
             String cleanBody = cleanTotal > 0
                     ? "共占用 " + Cleanup.bytesLabel(printedBytes) + " · 知微" + daysLabel
                     : "暂无可清理项 · 知微" + daysLabel;
-            completeHome.bind(snapshot.printed, cleanTitle, cleanBody);
+            completeHome.bind(snapshot, cleanTitle, cleanBody);
             completeHome.setScanning(scanning, scanProgressVisible);
             if (!completeShown) {
                 completeShown = true;
@@ -1599,23 +1693,11 @@ public final class MainActivity extends Activity {
             }
             return;
         }
-        int totalPacks = snapshot.packs.size();
-        int pendingPacks = 0;
-        int pendingItems = 0;
-        int remainingItems = 0;
-        int cleanablePacks = 0;
-        long now = System.currentTimeMillis();
-        for (PrintPack pack : snapshot.packs) {
-            boolean pending = !pack.printed && pack.manifest;
-            if (pending) {
-                pendingPacks++;
-                pendingItems += pack.count();
-                remainingItems += pack.currentUnprinted().size();
-            }
-            if (Cleanup.cleanablePack(pack, now, protectedPaperNames, protectedPackNames)) {
-                cleanablePacks++;
-            }
-        }
+        int totalPacks = snapshot.totalPacks;
+        int pendingPacks = snapshot.pendingPacks;
+        int pendingItems = snapshot.pendingPackItems;
+        int remainingItems = snapshot.remainingPackItems;
+        int cleanablePacks = cleanablePackCount();
         PageUi up = pages[TAB_UNPRINTED];
         if (up != null && up.packStrip != null) {
             if (pendingPacks > 0 && !snapshot.unprinted.isEmpty()
@@ -1654,12 +1736,15 @@ public final class MainActivity extends Activity {
     private void bindPackStrip(PageUi page, String title, String body, boolean prominent) {
         LinearLayout strip = page.packStrip;
         boolean wasHidden = strip.getVisibility() != View.VISIBLE;
+        int stripKey = (title + '\u0001' + body + (prominent ? "\u0002" : "\u0003")).hashCode();
+        if (!wasHidden && page.packStripKey == stripKey) return;
+        page.packStripKey = stripKey;
         strip.setVisibility(View.VISIBLE);
         page.packStripTitle.setText(title);
         page.packStripBody.setText(body);
         int fill = prominent ? ui.primaryContainer : ui.surfaceContainer;
         int fgTitle = prominent ? ui.onPrimaryContainer : ui.onSurface;
-        int fgBody = prominent ? M3.withAlpha(ui.onPrimaryContainer, 0.80f) : ui.onSurfaceVariant;
+        int fgBody = prominent ? Ink.withAlpha(ui.onPrimaryContainer, 0.80f) : ui.onSurfaceVariant;
         int iconBg = prominent ? ui.surfaceLow : ui.primaryContainer;
         int iconFg = prominent ? ui.onPrimaryContainer : ui.onPrimaryContainer;
         strip.setBackground(ui.ripple(fill, 18, prominent ? ui.onPrimaryContainer : ui.onSurface));
@@ -1707,9 +1792,7 @@ public final class MainActivity extends Activity {
         print.setContentDescription(null);
         markSelected.setText(ui.largeType() ? "标记" : "标记已打印");
         markSelected.setContentDescription("标记所选纸单为已打印，不会出纸");
-        markSelected.setTextColor(ui.onSurfaceVariant);
-        markSelected.setBackground(ui.ripple(Color.TRANSPARENT, 24, ui.primary));
-        ui.focus(markSelected, ui.primary, 24);
+        styleMarkSelected(false);
         markSelected.setEnabled(true);
         markSelected.setAlpha(1f);
         int count = selected.size();
@@ -2217,6 +2300,24 @@ public final class MainActivity extends Activity {
         updateHeader();
     }
 
+    private int markSelectedStyle = -1;
+
+    /** 「标记已打印 / 清理」按钮的两套配色只在切换时重建 Drawable。 */
+    private void styleMarkSelected(boolean bulkError) {
+        int next = bulkError ? 1 : 0;
+        if (markSelectedStyle == next) return;
+        markSelectedStyle = next;
+        if (bulkError) {
+            markSelected.setTextColor(ui.error);
+            markSelected.setBackground(ui.ripple(ui.surfaceContainer, 24, ui.error));
+            ui.focus(markSelected, ui.error, 24);
+        } else {
+            markSelected.setTextColor(ui.onSurfaceVariant);
+            markSelected.setBackground(ui.ripple(Color.TRANSPARENT, 24, ui.primary));
+            ui.focus(markSelected, ui.primary, 24);
+        }
+    }
+
     private void setPrintDanger(boolean danger) {
         if (printDanger == danger || print == null) return;
         printDanger = danger;
@@ -2306,9 +2407,7 @@ public final class MainActivity extends Activity {
             markSelected.setContentDescription(count > 0
                     ? "清理所选的 " + count + " 份纸单，需再次确认"
                     : "先选择要清理的纸单");
-            markSelected.setTextColor(ui.error);
-            markSelected.setBackground(ui.ripple(ui.surfaceContainer, 24, ui.error));
-            ui.focus(markSelected, ui.error, 24);
+            styleMarkSelected(true);
             markSelected.setEnabled(enabled);
             markSelected.setAlpha(enabled ? 1f : 0.45f);
             print.setEnabled(enabled);
@@ -2435,12 +2534,40 @@ public final class MainActivity extends Activity {
                             ? "已标记 " + marked + " 份为已打印"
                             : "已将 " + marked + " 份改回未打印";
                     if (skipped > 0) message += "，跳过 " + skipped + " 份（已变化或不可读）";
-                    toast(message);
+                    final PaperStore.MarkResult undoResult = finalResult;
+                    notifyAction(message, "撤销", () -> runUndo(undoResult));
                 }
                 if (clearBulk) {
                     bulkSelecting = false;
                     bulkPapers.clear();
                 }
+                for (PageUi page : pages) if (page != null) page.dirty = true;
+                updateHeader();
+                scan(true);
+            });
+        });
+    }
+
+    /** 撤销最近一次人工标记：恢复写入前的共享状态并重扫。 */
+    private void runUndo(PaperStore.MarkResult result) {
+        if (result == null || marking) return;
+        marking = true;
+        io.execute(() -> {
+            int restored = 0;
+            String error = null;
+            try {
+                restored = PaperStore.undoMark(result);
+            } catch (Exception e) {
+                error = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+            final int count = restored;
+            final String failure = error;
+            main.post(() -> {
+                marking = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (failure != null) toast("撤销失败：" + failure);
+                else if (count == 0) toast("没有撤销：状态已变化");
+                else toast("已撤销 " + count + " 份的标记");
                 for (PageUi page : pages) if (page != null) page.dirty = true;
                 updateHeader();
                 scan(true);
@@ -2905,25 +3032,7 @@ public final class MainActivity extends Activity {
      * 配送单仍留在列表里单独处理，不该阻止「全部打印」直接使用最新打印包。</p>
      */
     private PrintPack coveringPack() {
-        if (snapshot == null || snapshot.unprinted.isEmpty() || snapshot.packs.isEmpty()) {
-            return null;
-        }
-        for (PrintPack pack : snapshot.packs) {
-            if (!pack.manifest || pack.printed || pack.stale || pack.printedCount > 0) continue;
-            Set<String> names = new HashSet<>();
-            for (PrintPack.Item item : pack.items) names.add(item.name);
-            if (names.size() != pack.count()) continue;
-            boolean covers = true;
-            for (Paper paper : snapshot.unprinted) {
-                if (paper.isDelivery()) continue;
-                if (!names.remove(paper.name)) {
-                    covers = false;
-                    break;
-                }
-            }
-            if (covers) return pack;
-        }
-        return null;
+        return snapshot == null ? null : snapshot.coveringPack;
     }
 
     private void printAllUnprinted() {
@@ -3505,8 +3614,10 @@ public final class MainActivity extends Activity {
                     if (marked == 0) {
                         toast(skipped > 0 ? "没有更改：纸单已变化，请重新扫描" : "没有更改");
                     } else {
-                        toast("已手动标记 " + marked + " 份"
-                                + (skipped > 0 ? "，跳过 " + skipped + " 份（已变化或不可读）" : ""));
+                        String message = "已手动标记 " + marked + " 份"
+                                + (skipped > 0 ? "，跳过 " + skipped + " 份（已变化或不可读）" : "");
+                        final PaperStore.MarkResult undoResult = finalResult;
+                        notifyAction(message, "撤销", () -> runUndo(undoResult));
                     }
                 }
                 for (PageUi page : pages) if (page != null) page.dirty = true;
@@ -3555,8 +3666,8 @@ public final class MainActivity extends Activity {
 
             @Override
             public View getView(int position, View recycled, ViewGroup parent) {
-                PackHubRow row = recycled instanceof PackHubRow ? (PackHubRow) recycled
-                        : new PackHubRow();
+                PackSlipView row = recycled instanceof PackSlipView ? (PackSlipView) recycled
+                        : new PackSlipView(ui);
                 PrintPack pack = packs.get(position);
                 row.bind(pack, cleanPacks.contains(pack));
                 row.setOnClickListener(v -> {
@@ -3589,99 +3700,6 @@ public final class MainActivity extends Activity {
         sheet.show();
     }
 
-    /** 打印包列表里的可回收行：状态、页数、时间、剩余与可清理一次读完。 */
-    private final class PackHubRow extends LinearLayout {
-        private final ImageView icon;
-        private final TextView title;
-        private final TextView badge;
-        private final TextView info;
-        private final TextView cleanHint;
-        private final ImageView chevron;
-
-        PackHubRow() {
-            super(MainActivity.this);
-            setOrientation(HORIZONTAL);
-            setGravity(Gravity.CENTER_VERTICAL);
-            setMinimumHeight(ui.dp(64));
-            setPadding(ui.dp(11), ui.dp(9), ui.dp(6), ui.dp(9));
-            setFocusable(true);
-            setBackground(ui.ripple(ui.surfaceContainer, 18, ui.onSurface));
-            ui.focus(this, ui.primary, 18);
-            ui.pressScale(this, 0.985f);
-
-            icon = new ImageView(MainActivity.this);
-            icon.setScaleType(ImageView.ScaleType.CENTER);
-            icon.setPadding(ui.dp(9), ui.dp(9), ui.dp(9), ui.dp(9));
-            icon.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            addView(icon, new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
-
-            LinearLayout column = ui.column();
-            column.setPadding(ui.dp(10), 0, ui.dp(4), 0);
-            column.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            addView(column, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
-
-            LinearLayout top = ui.row();
-            title = ui.text("", 14.5f, ui.onSurface, true);
-            title.setMaxLines(1);
-            title.setEllipsize(TextUtils.TruncateAt.END);
-            top.addView(title, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
-            badge = ui.badge("", ui.successContainer, ui.onSuccessContainer);
-            badge.setTextSize(11.5f);
-            badge.setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(2));
-            LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(
-                    WRAP_CONTENT, WRAP_CONTENT);
-            badgeParams.setMarginStart(ui.dp(6));
-            top.addView(badge, badgeParams);
-            column.addView(top, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-
-            info = ui.text("", 12, ui.onSurfaceVariant, false);
-            info.setPadding(0, ui.dp(2), 0, 0);
-            info.setMaxLines(1);
-            info.setEllipsize(TextUtils.TruncateAt.END);
-            column.addView(info, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-
-            cleanHint = ui.text("可清理", 11.5f, ui.onSurfaceVariant, true);
-            cleanHint.setPadding(0, ui.dp(2), 0, 0);
-            column.addView(cleanHint);
-
-            chevron = new ImageView(MainActivity.this);
-            chevron.setImageDrawable(ui.iconDrawable(R.drawable.ic_next, ui.onSurfaceVariant));
-            chevron.setScaleType(ImageView.ScaleType.CENTER);
-            chevron.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
-            chevron.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            addView(chevron, new LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)));
-        }
-
-        void bind(PrintPack pack, boolean canClean) {
-            boolean warn = !pack.manifest || pack.stale;
-            int bg = warn ? ui.warningContainer : pack.printed ? ui.successContainer
-                    : ui.primaryContainer;
-            int fg = warn ? ui.onWarningContainer : pack.printed ? ui.onSuccessContainer
-                    : ui.onPrimaryContainer;
-            icon.setImageResource(R.drawable.ic_pack);
-            icon.setImageTintList(ColorStateList.valueOf(fg));
-            icon.setBackground(ui.rounded(bg, 12));
-            title.setText(pack.manifest ? pack.count() + " 份纸单"
-                    + (pack.pages > 0 ? " · " + pack.pages + " 页" : "") : "缺少清单");
-            badge.setText(pack.statusLabel());
-            badge.setTextColor(fg);
-            badge.setBackground(ui.rounded(bg, 8));
-
-            List<PrintPack.Item> rest = pack.currentUnprinted();
-            StringBuilder meta = new StringBuilder(pack.timeLabel())
-                    .append(" · ").append(pack.sizeLabel());
-            if (!pack.manifest) meta.append(" · 缺少成员清单");
-            else if (pack.stale) meta.append(" · 含 ").append(pack.staleCount()).append(" 份旧版");
-            else if (!pack.printed && rest.size() > 0 && rest.size() < pack.count()) {
-                meta.append(" · 可补打剩余 ").append(rest.size()).append(" 份");
-            }
-            info.setText(meta.toString());
-            cleanHint.setVisibility(canClean ? VISIBLE : GONE);
-            setContentDescription(pack.spoken() + (canClean ? "，可清理" : "")
-                    + "，点按查看详情");
-        }
-    }
-
     /** 打印包详情：成员、版本状态与「整包 / 只打剩余」两个入口。 */
     private void showPackSheet(PrintPack pack) {
         LinearLayout body = ui.column();
@@ -3702,7 +3720,7 @@ public final class MainActivity extends Activity {
                     + "请在列表逐单核对，无法整包标记。", 13,
                     ui.onWarningContainer, false);
             warn.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9));
-            warn.setBackground(ui.rounded(ui.warningContainer, M3.RADIUS_M));
+            warn.setBackground(ui.rounded(ui.warningContainer, Ink.RADIUS_M));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -3714,7 +3732,7 @@ public final class MainActivity extends Activity {
                     + "核实出纸后只记仍与包内一致的成员，新版本会留在未打印列表里。",
                     13, ui.onWarningContainer, false);
             warn.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9));
-            warn.setBackground(ui.rounded(ui.warningContainer, M3.RADIUS_M));
+            warn.setBackground(ui.rounded(ui.warningContainer, Ink.RADIUS_M));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -3732,7 +3750,7 @@ public final class MainActivity extends Activity {
                     : "选择按本机设置重排，配送标签仍只出一份。"),
                     13, ui.onSurfaceVariant, false);
             note.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9));
-            note.setBackground(ui.rounded(ui.surfaceContainer, M3.RADIUS_M));
+            note.setBackground(ui.rounded(ui.surfaceContainer, Ink.RADIUS_M));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -3852,7 +3870,7 @@ public final class MainActivity extends Activity {
         themeIcon.setImageResource(R.drawable.ic_appearance);
         themeIcon.setImageTintList(ColorStateList.valueOf(ui.onPrimaryContainer));
         themeIcon.setScaleType(ImageView.ScaleType.CENTER);
-        themeIcon.setBackground(ui.rounded(M3.withAlpha(ui.onPrimaryContainer, 0.12f), 14));
+        themeIcon.setBackground(ui.rounded(Ink.withAlpha(ui.onPrimaryContainer, 0.12f), 14));
         themeIcon.setPadding(ui.dp(9), ui.dp(9), ui.dp(9), ui.dp(9));
         themeIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         themeCard.addView(themeIcon, new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)));
@@ -4181,7 +4199,7 @@ public final class MainActivity extends Activity {
                     13, ui.onSuccessContainer, false);
             note.setLineSpacing(ui.dp(2), 1f);
             note.setPadding(ui.dp(13), ui.dp(10), ui.dp(13), ui.dp(10));
-            note.setBackground(ui.rounded(ui.successContainer, M3.RADIUS_M));
+            note.setBackground(ui.rounded(ui.successContainer, Ink.RADIUS_M));
             LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(
                     MATCH_PARENT, WRAP_CONTENT);
             noteParams.topMargin = ui.dp(12);
@@ -4194,7 +4212,7 @@ public final class MainActivity extends Activity {
                     13, ui.onWarningContainer, false);
             note.setLineSpacing(ui.dp(2), 1f);
             note.setPadding(ui.dp(13), ui.dp(10), ui.dp(13), ui.dp(10));
-            note.setBackground(ui.rounded(ui.warningContainer, M3.RADIUS_M));
+            note.setBackground(ui.rounded(ui.warningContainer, Ink.RADIUS_M));
             LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(
                     MATCH_PARENT, WRAP_CONTENT);
             noteParams.topMargin = ui.dp(12);
@@ -4205,7 +4223,7 @@ public final class MainActivity extends Activity {
             TextView summary = ui.text(paper.summary, 13.5f, ui.onSecondaryContainer, false);
             summary.setLineSpacing(ui.dp(2), 1f);
             summary.setPadding(ui.dp(13), ui.dp(10), ui.dp(13), ui.dp(10));
-            summary.setBackground(ui.rounded(ui.secondaryContainer, M3.RADIUS_M));
+            summary.setBackground(ui.rounded(ui.secondaryContainer, Ink.RADIUS_M));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             params.setMargins(0, ui.dp(12), 0, 0);
@@ -4252,7 +4270,7 @@ public final class MainActivity extends Activity {
         TextView previewHint = ui.text("正在加载第一页预览…", 13, ui.onSurfaceVariant, false);
         previewHint.setGravity(Gravity.CENTER);
         previewHint.setPadding(ui.dp(14), ui.dp(24), ui.dp(14), ui.dp(24));
-        previewHint.setBackground(ui.rounded(ui.surfaceContainer, M3.RADIUS_M));
+        previewHint.setBackground(ui.rounded(ui.surfaceContainer, Ink.RADIUS_M));
         previewHint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(
                 MATCH_PARENT, WRAP_CONTENT);
@@ -4275,13 +4293,6 @@ public final class MainActivity extends Activity {
         body.addView(caption);
 
         Sheet sheet = sheet("纸单详情", scroll);
-        final Bitmap[] rendered = new Bitmap[1];
-        sheet.dialog.setOnDismissListener(dialog -> {
-            if (rendered[0] != null) {
-                rendered[0].recycle();
-                rendered[0] = null;
-            }
-        });
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.VERTICAL);
         if (paper.printed) {
@@ -4321,34 +4332,39 @@ public final class MainActivity extends Activity {
         sheet.actions.addView(actions);
         sheet.show();
 
-        // 预览只读本地文件；失败时给出安静的说明，不挡打印。
+        // 预览只读本地文件；内存/磁盘缓存命中直接显示，失败时安静说明，不挡打印。
         final int width = Math.min(ui.dp(300) * 3,
                 getResources().getDisplayMetrics().widthPixels - ui.dp(88));
-        io.execute(() -> {
-            final PaperPreview.Result result;
-            try {
-                result = PaperPreview.render(paper.file, getCacheDir(), width);
-            } catch (Exception ignored) {
-                main.post(() -> {
-                    if (sheet.dialog.isShowing()) {
-                        previewHint.setText("无法预览这张纸单的第一页");
-                    }
-                });
-                return;
-            }
-            main.post(() -> {
-                if (!sheet.dialog.isShowing()) {
-                    result.bitmap.recycle();
+        final PaperPreview.Result hit = PaperPreview.cached(paper.file, width);
+        if (hit != null) {
+            previewHint.setVisibility(View.GONE);
+            preview.setImageBitmap(hit.bitmap);
+            preview.setVisibility(View.VISIBLE);
+            caption.setText("第 1 页 · 共 " + hit.pages + " 页");
+            caption.setVisibility(View.VISIBLE);
+        } else {
+            io.execute(() -> {
+                final PaperPreview.Result result;
+                try {
+                    result = PaperPreview.render(paper.file, getCacheDir(), width);
+                } catch (Exception ignored) {
+                    main.post(() -> {
+                        if (sheet.dialog.isShowing()) {
+                            previewHint.setText("无法预览这张纸单的第一页");
+                        }
+                    });
                     return;
                 }
-                rendered[0] = result.bitmap;
-                previewHint.setVisibility(View.GONE);
-                preview.setImageBitmap(result.bitmap);
-                preview.setVisibility(View.VISIBLE);
-                caption.setText("第 1 页 · 共 " + result.pages + " 页");
-                caption.setVisibility(View.VISIBLE);
+                main.post(() -> {
+                    if (!sheet.dialog.isShowing()) return;
+                    previewHint.setVisibility(View.GONE);
+                    preview.setImageBitmap(result.bitmap);
+                    preview.setVisibility(View.VISIBLE);
+                    caption.setText("第 1 页 · 共 " + result.pages + " 页");
+                    caption.setVisibility(View.VISIBLE);
+                });
             });
-        });
+        }
     }
 
     private LinearLayout factTile(String label, String value) {
@@ -4395,16 +4411,15 @@ public final class MainActivity extends Activity {
         LinearLayout surface = new LinearLayout(this);
         surface.setOrientation(LinearLayout.VERTICAL);
         surface.setPadding(0, ui.dp(10), 0, 0);
-        surface.setBackground(ui.strokeCorners(ui.surfaceLow, 30, 30, 0, 0,
+        surface.setBackground(ui.strokeCorners(ui.surfaceLow, 28, 28, 0, 0,
                 ui.outlineVariant, 0.8f));
         View handle = new View(this);
-        handle.setBackground(ui.rounded(M3.withAlpha(ui.outline, 0.55f), 2));
-        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(ui.dp(36), ui.dp(4));
+        handle.setBackground(ui.rounded(Ink.withAlpha(ui.outline, 0.6f), 2));
+        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(ui.dp(34), ui.dp(4));
         handleParams.gravity = Gravity.CENTER_HORIZONTAL;
-        handleParams.setMargins(0, 0, 0, ui.dp(12));
+        handleParams.setMargins(0, 0, 0, ui.dp(10));
         surface.addView(handle, handleParams);
-        TextView heading = ui.text(title, 18, ui.onSurface, true);
-        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+        TextView heading = ui.heading(ui.serif(title, 19, ui.onSurface));
         heading.setPadding(ui.dp(22), 0, ui.dp(22), ui.dp(12));
         surface.addView(heading);
         int height = getResources().getDisplayMetrics().heightPixels;
@@ -4572,7 +4587,11 @@ public final class MainActivity extends Activity {
         if (message == null || message.isEmpty()) {
             return;
         }
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        if (snack != null) {
+            snack.show(message, null, null);
+        } else {
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        }
     }
 
     private static FrameLayout.LayoutParams match() {
@@ -4645,16 +4664,21 @@ public final class MainActivity extends Activity {
             return 0;
         }
 
+        private String queryForRow() {
+            return queries[page.tab].trim().toLowerCase(Locale.ROOT);
+        }
+
         @Override
         public View getView(int position, View recycled, ViewGroup parent) {
             if (page.tab == TAB_PRINTED) {
                 return printedView(position, recycled);
             }
-            DocumentRow row = recycled instanceof DocumentRow ? (DocumentRow) recycled
-                    : new DocumentRow(ui, this::toggle, MainActivity.this::showPaperSheet,
+            PaperSlipView row = recycled instanceof PaperSlipView ? (PaperSlipView) recycled
+                    : new PaperSlipView(ui, this::toggle, MainActivity.this::showPaperSheet,
                             MainActivity.this::showPackSheet, pack -> { });
             Paper paper = (Paper) getItem(position);
             row.setLongSelect(null);
+            row.setQuery(queryForRow());
             row.bind(paper, !isRecent(), selectionOrder.get(paper.name), false);
             row.group(position == 0, position == getCount() - 1);
             return row;
@@ -4663,14 +4687,14 @@ public final class MainActivity extends Activity {
         private View printedView(int position, View recycled) {
             PrintedFeed.Entry entry = printedFeed.get(position);
             if (entry.type == PrintedFeed.TYPE_SHIFT) {
-                PrintedShiftRow row = recycled instanceof PrintedShiftRow
-                        ? (PrintedShiftRow) recycled : new PrintedShiftRow(ui);
+                ShiftHeaderView row = recycled instanceof ShiftHeaderView
+                        ? (ShiftHeaderView) recycled : new ShiftHeaderView(ui);
                 row.bind(entry);
                 return row;
             }
             if (entry.type == PrintedFeed.TYPE_FOLDER) {
-                PrintedFolderRow row = recycled instanceof PrintedFolderRow
-                        ? (PrintedFolderRow) recycled : new PrintedFolderRow(ui);
+                FolderSlipView row = recycled instanceof FolderSlipView
+                        ? (FolderSlipView) recycled : new FolderSlipView(ui);
                 int selected = 0;
                 int cleanable = 0;
                 if (bulkSelecting) {
@@ -4698,10 +4722,11 @@ public final class MainActivity extends Activity {
                         });
                 return row;
             }
-            DocumentRow row = recycled instanceof DocumentRow ? (DocumentRow) recycled
-                    : new DocumentRow(ui, this::toggle, MainActivity.this::showPaperSheet,
+            PaperSlipView row = recycled instanceof PaperSlipView ? (PaperSlipView) recycled
+                    : new PaperSlipView(ui, this::toggle, MainActivity.this::showPaperSheet,
                             MainActivity.this::showPackSheet, pack -> { });
             Paper paper = entry.paper;
+            row.setQuery(queryForRow());
             row.setLongSelect(bulkSelecting || tab != TAB_PRINTED ? null : () -> {
                 if (tab != TAB_PRINTED) return;
                 enterBulkSelectionWithPaper(paper);
@@ -4739,7 +4764,7 @@ public final class MainActivity extends Activity {
             updateSelection();
             // 只更新当前窗口里的序号和选中态，避免重绑文字和时间。
             for (int i = 0; i < page.list.getChildCount(); i++) {
-                if (page.list.getChildAt(i) instanceof DocumentRow row) {
+                if (page.list.getChildAt(i) instanceof PaperSlipView row) {
                     row.updateOrder(selectionOrder);
                 }
             }

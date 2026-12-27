@@ -20,9 +20,11 @@ javac --release 17 -encoding UTF-8 -d "$OUT" \
     src/java/com/zhimei/print/PagerMath.java \
     test/java/com/zhimei/print/PageGestureTest.java \
     test/java/com/zhimei/print/ShiftAndFeedTest.java \
-    test/java/com/zhimei/print/PrintIdentityTest.java
+    test/java/com/zhimei/print/PrintIdentityTest.java \
+    test/java/com/zhimei/print/ParallelMergeTest.java
 java -cp "$OUT" com.zhimei.print.ShiftAndFeedTest
 java -cp "$OUT" com.zhimei.print.PrintIdentityTest
 java -cp "$OUT" com.zhimei.print.DoorWatermarkTest
 java -cp "$OUT" com.zhimei.print.PrintCopiesTest
 java -cp "$OUT" com.zhimei.print.PageGestureTest
+java -cp "$OUT" com.zhimei.print.ParallelMergeTest
