@@ -49,7 +49,10 @@ final class PagerTabs extends ViewGroup {
         setClipToOutline(true);
 
         indicator = new android.view.View(ui.context);
-        indicator.setBackground(ui.rounded(ui.primary, 23));
+        // 纸白色底片：滑块经过文字时，活动与未活动页签都保持高对比，不依赖瞬间换色。
+        indicator.setBackground(ui.stroked(
+                ui.dark ? ui.surfaceContainerHigh : ui.surfaceLow, 23,
+                M3.withAlpha(ui.outlineVariant, 0.9f), 0.8f));
         indicator.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         addView(indicator);
 
@@ -124,9 +127,9 @@ final class PagerTabs extends ViewGroup {
             selectionInitialized = true;
             for (int i = 0; i < tabs.length; i++) tabs[i].setSelected(i == selected);
         }
-        // 底片中心越过页签中心时切换文字颜色，保证任何中间帧都有足够对比度。
-        tabs[0].setTextColor(progress < 0.5f ? ui.onPrimary : ui.onSurfaceVariant);
-        tabs[1].setTextColor(progress >= 0.5f ? ui.onPrimary : ui.onSurfaceVariant);
+        // 底片移过中点时切换主次文字；两种文字在底片和轨道上都超过 5.8:1。
+        tabs[0].setTextColor(progress < 0.5f ? ui.onSurface : ui.onSurfaceVariant);
+        tabs[1].setTextColor(progress >= 0.5f ? ui.onSurface : ui.onSurfaceVariant);
         if (geometryReady) positionIndicator();
     }
 
