@@ -21,23 +21,24 @@ gh release view "v$version" --repo araea/zhimei-print --json isDraft,isPrereleas
 jq -n --arg name "$version" --argjson code "$code" --argjson size "$size" --arg sha "$sha" \
     '{package:"com.zhimei.print", versionName:$name, versionCode:$code, size:$size, sha256:$sha}' >build/latest.json
 
-# 1) 边缘路由：先写临时文件 → 校验 Caddy 配置 → 备份旧路由后原子替换 → reload；任何一步失败都回滚。
+# 1) 边缘路由：先把标准输入完整落到临时文件（不能用 cmp - 比较，它会消耗 stdin），
+#    再校验 Caddy 配置并原子替换、reload；任何一步失败都回滚到旧路由。
 ssh "$host" 'set -eu
 route=/etc/caddy/routes/36-zhimei-print.caddy
 install -d -m 0755 /var/www/zhimei-print
-if test -e "$route" && cmp -s "$route" -; then exit 0; fi
 tmp=$(mktemp /etc/caddy/routes/.zhimei.XXXXXXXX)
 backup=$(mktemp /etc/caddy/routes/.zhimei-old.XXXXXXXX)
 trap '\''rm -f "$tmp" "$backup"'\'' EXIT
 cat > "$tmp"
 chown root:caddy "$tmp"
 chmod 640 "$tmp"
+if test -e "$route" && cmp -s "$route" "$tmp"; then exit 0; fi
 had_old=0
 if test -e "$route"; then cp -p "$route" "$backup"; had_old=1; fi
 mv "$tmp" "$route"
 if ! caddy validate --envfile /etc/caddy/edge.env --config /etc/caddy/Caddyfile >/dev/null 2>&1 ||
    ! systemctl reload caddy; then
-    if test "$had_old" = 1; then mv "$backup" "$route"; else rm -f "$route"; fi
+    if test "$had_old" = 1; then cp -p "$backup" "$route"; else rm -f "$route"; fi
     systemctl reload caddy >/dev/null 2>&1 || true
     echo "路由验证失败，已还原原配置" >&2
     exit 1
