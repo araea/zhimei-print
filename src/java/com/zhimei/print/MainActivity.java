@@ -839,6 +839,12 @@ public final class MainActivity extends Activity {
         });
         p.search = input;
         p.clearSearch = clear;
+        if (activePage == p) {
+            searchBar = p.searchBar;
+            searchField = p.searchField;
+            search = input;
+            clearSearch = clear;
+        }
     }
 
     private void openSearch(PageUi p) {
@@ -3510,111 +3516,58 @@ public final class MainActivity extends Activity {
         });
     }
 
-    /** 页内打印包列表：沿用页面顺手进入，替代独立页签，同时承接打印包清理。 */
+    /** 页内打印包列表：用可回收行承载几十个历史包，打开瞬间完成，滚动不卡顿。 */
     private void showPackHub(int fromTab) {
         if (snapshot == null || snapshot.packs.isEmpty()) return;
         long now = System.currentTimeMillis();
         int pending = 0;
-        int cleanable = 0;
         List<PrintPack> cleanPacks = new ArrayList<>();
         for (PrintPack pack : snapshot.packs) {
             if (!pack.printed && pack.manifest) pending++;
             if (Cleanup.cleanablePack(pack, now, protectedPaperNames, protectedPackNames)) {
-                cleanable++;
                 cleanPacks.add(pack);
             }
         }
+        final List<PrintPack> packs = snapshot.packs;
         final Sheet[] hubSheet = new Sheet[1];
-        LinearLayout body = ui.column();
-        body.setPadding(ui.dp(22), ui.dp(2), ui.dp(22), ui.dp(8));
-        TextView summary = ui.text(snapshot.packs.size() + " 个打印包  ·  "
-                + pending + " 个待打印  ·  " + (snapshot.packs.size() - pending) + " 个已打印",
+        ListView rows = new ListView(this);
+        rows.setItemsCanFocus(true);
+        rows.setClipToPadding(false);
+        rows.setPadding(ui.dp(22), 0, ui.dp(22), ui.dp(8));
+        rows.setDivider(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        rows.setDividerHeight(ui.dp(6));
+        rows.setSelector(android.R.color.transparent);
+        rows.setCacheColorHint(Color.TRANSPARENT);
+        rows.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+
+        TextView summary = ui.text(packs.size() + " 个打印包  ·  "
+                + pending + " 个待打印  ·  " + (packs.size() - pending) + " 个已打印",
                 13.5f, ui.onSurfaceVariant, false);
         summary.setPadding(0, 0, 0, ui.dp(6));
-        body.addView(summary);
-        for (PrintPack pack : snapshot.packs) {
-            boolean canClean = cleanPacks.contains(pack);
-            LinearLayout card = ui.row();
-            card.setPadding(ui.dp(11), ui.dp(9), ui.dp(6), ui.dp(9));
-            card.setMinimumHeight(ui.dp(64));
-            card.setFocusable(true);
-            card.setBackground(ui.ripple(ui.surfaceContainer, 18, ui.onSurface));
-            ui.focus(card, ui.primary, 18);
-            ui.pressScale(card, 0.985f);
-            LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
-                    MATCH_PARENT, WRAP_CONTENT);
-            cardParams.topMargin = ui.dp(6);
-            body.addView(card, cardParams);
+        rows.addHeaderView(summary, null, false);
 
-            ImageView icon = new ImageView(this);
-            icon.setImageResource(R.drawable.ic_pack);
-            boolean warn = !pack.manifest || pack.stale;
-            int bg = warn ? ui.warningContainer : pack.printed ? ui.successContainer
-                    : ui.primaryContainer;
-            int fg = warn ? ui.onWarningContainer : pack.printed ? ui.onSuccessContainer
-                    : ui.onPrimaryContainer;
-            icon.setImageTintList(ColorStateList.valueOf(fg));
-            icon.setBackground(ui.rounded(bg, 12));
-            icon.setPadding(ui.dp(9), ui.dp(9), ui.dp(9), ui.dp(9));
-            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            card.addView(icon, new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
+        rows.setAdapter(new BaseAdapter() {
+            @Override public int getCount() { return packs.size(); }
+            @Override public Object getItem(int position) { return packs.get(position); }
+            @Override public long getItemId(int position) { return position; }
+            @Override public boolean areAllItemsEnabled() { return true; }
+            @Override public boolean isEnabled(int position) { return true; }
 
-            LinearLayout column = ui.column();
-            column.setPadding(ui.dp(10), 0, ui.dp(4), 0);
-            column.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            card.addView(column, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
-            LinearLayout top = ui.row();
-            TextView title = ui.text(pack.manifest ? pack.count() + " 份纸单"
-                    + (pack.pages > 0 ? " · " + pack.pages + " 页" : "") : "缺少清单",
-                    14.5f, ui.onSurface, true);
-            title.setMaxLines(1);
-            title.setEllipsize(TextUtils.TruncateAt.END);
-            top.addView(title, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
-            TextView badge = ui.badge(pack.statusLabel(), warn ? ui.warningContainer
-                    : pack.printed ? ui.successContainer : ui.primaryContainer,
-                    fg);
-            badge.setTextSize(11.5f);
-            badge.setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(2));
-            LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(
-                    WRAP_CONTENT, WRAP_CONTENT);
-            badgeParams.setMarginStart(ui.dp(6));
-            top.addView(badge, badgeParams);
-            column.addView(top, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-
-            List<PrintPack.Item> rest = pack.currentUnprinted();
-            StringBuilder meta = new StringBuilder(pack.timeLabel())
-                    .append(" · ").append(pack.sizeLabel());
-            if (!pack.manifest) meta.append(" · 缺少成员清单");
-            else if (pack.stale) meta.append(" · 含 ").append(pack.staleCount()).append(" 份旧版");
-            else if (!pack.printed && rest.size() > 0 && rest.size() < pack.count()) {
-                meta.append(" · 可补打剩余 ").append(rest.size()).append(" 份");
+            @Override
+            public View getView(int position, View recycled, ViewGroup parent) {
+                PackHubRow row = recycled instanceof PackHubRow ? (PackHubRow) recycled
+                        : new PackHubRow();
+                PrintPack pack = packs.get(position);
+                row.bind(pack, cleanPacks.contains(pack));
+                row.setOnClickListener(v -> {
+                    if (hubSheet[0] != null) hubSheet[0].dismiss();
+                    showPackSheet(pack);
+                });
+                return row;
             }
-            TextView info = ui.text(meta.toString(), 12, ui.onSurfaceVariant, false);
-            info.setPadding(0, ui.dp(2), 0, 0);
-            info.setMaxLines(1);
-            info.setEllipsize(TextUtils.TruncateAt.END);
-            column.addView(info, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-            if (canClean) {
-                TextView cleanHint = ui.text("可清理", 11.5f, ui.onSurfaceVariant, true);
-                cleanHint.setPadding(0, ui.dp(2), 0, 0);
-                column.addView(cleanHint);
-            }
+        });
 
-            ImageView chevron = new ImageView(this);
-            chevron.setImageDrawable(ui.iconDrawable(R.drawable.ic_next, ui.onSurfaceVariant));
-            chevron.setScaleType(ImageView.ScaleType.CENTER);
-            chevron.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
-            chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            card.addView(chevron, new LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)));
-            card.setContentDescription(pack.spoken() + (canClean ? "，可清理" : "")
-                    + "，点按查看详情");
-            // sheet 在循环之后创建，点击时通过数组引用拿到当前弹层。
-            card.setOnClickListener(v -> {
-                if (hubSheet[0] != null) hubSheet[0].dismiss();
-                showPackSheet(pack);
-            });
-        }
-        Sheet sheet = sheet("打印包", body);
+        Sheet sheet = sheet("打印包", rows);
         hubSheet[0] = sheet;
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.VERTICAL);
@@ -3634,6 +3587,99 @@ public final class MainActivity extends Activity {
         actions.addView(close);
         sheet.actions.addView(actions);
         sheet.show();
+    }
+
+    /** 打印包列表里的可回收行：状态、页数、时间、剩余与可清理一次读完。 */
+    private final class PackHubRow extends LinearLayout {
+        private final ImageView icon;
+        private final TextView title;
+        private final TextView badge;
+        private final TextView info;
+        private final TextView cleanHint;
+        private final ImageView chevron;
+
+        PackHubRow() {
+            super(MainActivity.this);
+            setOrientation(HORIZONTAL);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setMinimumHeight(ui.dp(64));
+            setPadding(ui.dp(11), ui.dp(9), ui.dp(6), ui.dp(9));
+            setFocusable(true);
+            setBackground(ui.ripple(ui.surfaceContainer, 18, ui.onSurface));
+            ui.focus(this, ui.primary, 18);
+            ui.pressScale(this, 0.985f);
+
+            icon = new ImageView(MainActivity.this);
+            icon.setScaleType(ImageView.ScaleType.CENTER);
+            icon.setPadding(ui.dp(9), ui.dp(9), ui.dp(9), ui.dp(9));
+            icon.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(icon, new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
+
+            LinearLayout column = ui.column();
+            column.setPadding(ui.dp(10), 0, ui.dp(4), 0);
+            column.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(column, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
+
+            LinearLayout top = ui.row();
+            title = ui.text("", 14.5f, ui.onSurface, true);
+            title.setMaxLines(1);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            top.addView(title, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
+            badge = ui.badge("", ui.successContainer, ui.onSuccessContainer);
+            badge.setTextSize(11.5f);
+            badge.setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(2));
+            LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(
+                    WRAP_CONTENT, WRAP_CONTENT);
+            badgeParams.setMarginStart(ui.dp(6));
+            top.addView(badge, badgeParams);
+            column.addView(top, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+            info = ui.text("", 12, ui.onSurfaceVariant, false);
+            info.setPadding(0, ui.dp(2), 0, 0);
+            info.setMaxLines(1);
+            info.setEllipsize(TextUtils.TruncateAt.END);
+            column.addView(info, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+            cleanHint = ui.text("可清理", 11.5f, ui.onSurfaceVariant, true);
+            cleanHint.setPadding(0, ui.dp(2), 0, 0);
+            column.addView(cleanHint);
+
+            chevron = new ImageView(MainActivity.this);
+            chevron.setImageDrawable(ui.iconDrawable(R.drawable.ic_next, ui.onSurfaceVariant));
+            chevron.setScaleType(ImageView.ScaleType.CENTER);
+            chevron.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
+            chevron.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(chevron, new LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)));
+        }
+
+        void bind(PrintPack pack, boolean canClean) {
+            boolean warn = !pack.manifest || pack.stale;
+            int bg = warn ? ui.warningContainer : pack.printed ? ui.successContainer
+                    : ui.primaryContainer;
+            int fg = warn ? ui.onWarningContainer : pack.printed ? ui.onSuccessContainer
+                    : ui.onPrimaryContainer;
+            icon.setImageResource(R.drawable.ic_pack);
+            icon.setImageTintList(ColorStateList.valueOf(fg));
+            icon.setBackground(ui.rounded(bg, 12));
+            title.setText(pack.manifest ? pack.count() + " 份纸单"
+                    + (pack.pages > 0 ? " · " + pack.pages + " 页" : "") : "缺少清单");
+            badge.setText(pack.statusLabel());
+            badge.setTextColor(fg);
+            badge.setBackground(ui.rounded(bg, 8));
+
+            List<PrintPack.Item> rest = pack.currentUnprinted();
+            StringBuilder meta = new StringBuilder(pack.timeLabel())
+                    .append(" · ").append(pack.sizeLabel());
+            if (!pack.manifest) meta.append(" · 缺少成员清单");
+            else if (pack.stale) meta.append(" · 含 ").append(pack.staleCount()).append(" 份旧版");
+            else if (!pack.printed && rest.size() > 0 && rest.size() < pack.count()) {
+                meta.append(" · 可补打剩余 ").append(rest.size()).append(" 份");
+            }
+            info.setText(meta.toString());
+            cleanHint.setVisibility(canClean ? VISIBLE : GONE);
+            setContentDescription(pack.spoken() + (canClean ? "，可清理" : "")
+                    + "，点按查看详情");
+        }
     }
 
     /** 打印包详情：成员、版本状态与「整包 / 只打剩余」两个入口。 */
