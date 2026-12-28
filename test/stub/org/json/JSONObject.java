@@ -12,6 +12,10 @@ public class JSONObject {
         return this;
     }
 
+    public String optString(String key) {
+        return optString(key, "");
+    }
+
     public String optString(String key, String fallback) {
         Object value = values.get(key);
         return value == null ? fallback : String.valueOf(value);
@@ -30,5 +34,15 @@ public class JSONObject {
     public boolean optBoolean(String key, boolean fallback) {
         Object value = values.get(key);
         return value instanceof Boolean flag ? flag : fallback;
+    }
+
+    public JSONObject optJSONObject(String key) {
+        Object value = values.get(key);
+        return value instanceof JSONObject object ? object : null;
+    }
+
+    public JSONArray optJSONArray(String key) {
+        Object value = values.get(key);
+        return value instanceof JSONArray array ? array : null;
     }
 }

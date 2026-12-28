@@ -35,7 +35,7 @@ final class PackSlipView extends View {
         this.ui = ui;
         density = getResources().getDisplayMetrics().density;
         scaled = getResources().getDisplayMetrics().scaledDensity;
-        height = dp(ui.style.density == 0 ? 58 : ui.style.density == 2 ? 72 : 64);
+        height = dp(ui.style.density == 0 ? 60 : ui.style.density == 2 ? 74 : 66);
         packIcon = ui.context.getDrawable(R.drawable.ic_pack).mutate();
         setClickable(true);
         setFocusable(true);
@@ -104,7 +104,7 @@ final class PackSlipView extends View {
         int w = getWidth();
         int h = getHeight();
         if (w <= 0 || h <= 0) return;
-        float iconSize = dp(38);
+        float iconSize = dp(40);
         float iconLeft = dp(11);
         float iconTop = h / 2f - iconSize / 2f;
         fillPaint.setColor(iconFill);
@@ -128,8 +128,8 @@ final class PackSlipView extends View {
         float badgeW = textPaint.measureText(badge) + dp(12);
         float badgeH = dp(20);
 
-        float titleSize = 14.5f * scaled;
-        float infoSize = 12f * scaled;
+        float titleSize = 15.5f * scaled;
+        float infoSize = 12.2f * scaled;
         float line1 = titleSize * 1.34f;
         float line2 = infoSize * 1.38f;
         float line3 = cleanable ? 13.5f * scaled : 0f;

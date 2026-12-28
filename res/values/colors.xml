@@ -43,4 +43,8 @@
     <color name="sand">#FF94451F</color>
     <color name="sand_container">#FFF8E0D0</color>
     <color name="on_sand_container">#FF4F200B</color>
+    <!-- 6.0 新岁：古金用于岁末吉签与贺句，与朱砂、墨色同属纸墨色谱。 -->
+    <color name="gold">#FF7E5A0E</color>
+    <color name="gold_container">#FFF5E6C4</color>
+    <color name="on_gold_container">#FF4A3300</color>
 </resources>

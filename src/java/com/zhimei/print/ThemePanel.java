@@ -160,8 +160,16 @@ final class ThemePanel {
         }, 13, ui.onSurfaceVariant, false);
         note.setPadding(ui.dp(6), ui.dp(9), ui.dp(6), ui.dp(14));
         body.addView(note);
-        toggle(body, "加粗单号末 4 位", draft.highlight, checked -> draft.highlight = checked);
-        toggle(body, "增强文字与选择框对比度", draft.contrast, checked -> draft.contrast = checked);
+        toggle(body, "加粗单号末 4 位", null, draft.highlight, checked -> draft.highlight = checked);
+        toggle(body, "增强文字与选择框对比度", null, draft.contrast, checked -> draft.contrast = checked);
+
+        heading(body, "岁末新岁");
+        Festival.Info live = Festival.at(System.currentTimeMillis());
+        String seasonNote = draft.festival
+                ? (live.active() ? "当前生效：" + live.tag + "。报头吉签、纸面梅枝与完成页彩屑低调用色，不挡阅读。"
+                : "12 月 20 日至次年 1 月 10 日自动点亮报头吉签、纸面梅枝与完成页墨金彩屑。")
+                : "已关闭：不显示任何岁末 / 新岁装饰。";
+        toggle(body, "新岁氛围装饰", seasonNote, draft.festival, checked -> draft.festival = checked);
 
         TextView footerNote = ui.text("修改只影响本机；应用后保留当前列表、查找词与勾选。",
                 12, ui.onSurfaceVariant, false);
@@ -194,29 +202,38 @@ final class ThemePanel {
         });
         if (dialog.isShowing()) root.announceForAccessibility(draft.summary()
                 + (draft.highlight ? "，加粗单号末四位" : "，单号正常字重")
-                + (draft.contrast ? "，增强对比度" : "，标准对比度"));
+                + (draft.contrast ? "，增强对比度" : "，标准对比度")
+                + (draft.festival ? "，新岁装饰开启" : "，新岁装饰关闭"));
     }
 
-    private void toggle(LinearLayout body, String label, boolean active,
+    private void toggle(LinearLayout body, String label, String support, boolean active,
                         java.util.function.Consumer<Boolean> change) {
+        LinearLayout card = ui.column();
+        card.setBackground(ui.ripple(ui.surfaceLow, 18, ui.primary));
         CheckBox box = new CheckBox(ui.context);
         box.setId(++controlId);
         box.setText(label);
         box.setTextColor(ui.onSurface);
         box.setTextSize(15);
         box.setButtonTintList(ColorStateList.valueOf(ui.primary));
-        box.setPadding(ui.dp(12), ui.dp(8), ui.dp(10), ui.dp(8));
+        box.setPadding(ui.dp(12), ui.dp(8), ui.dp(10), support == null ? ui.dp(8) : ui.dp(2));
         box.setMinHeight(ui.dp(52));
-        box.setBackground(ui.ripple(ui.surfaceLow, 18, ui.primary));
         ui.focus(box, ui.primary, 18);
         box.setChecked(active);
         box.setOnCheckedChangeListener((v, checked) -> {
             change.accept(checked);
             render(v);
         });
+        card.addView(box, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        if (support != null) {
+            TextView note = ui.text(support, 12.5f, ui.onSurfaceVariant, false);
+            note.setLineSpacing(ui.dp(2), 1f);
+            note.setPadding(ui.dp(48), 0, ui.dp(14), ui.dp(10));
+            card.addView(note, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        }
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
         params.bottomMargin = ui.dp(4);
-        body.addView(box, params);
+        body.addView(card, params);
     }
 
     private void heading(LinearLayout body, String label) {

@@ -4,6 +4,7 @@ import android.animation.ValueAnimator;
 import android.content.res.ColorStateList;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -21,10 +22,10 @@ import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
 /**
- * 全部纸单已打印时的完成页：主卡把「状态 + 三格指标」收成一张纸签，数字滚动到位，
- * 下方是最近四份记录与清理入口，底部固定重新扫描 / 查看已打印。
+ * 全部纸单已打印时的完成页：加盖「讫」印的完工笺、三格指标、新岁贺签、最近四份
+ * 记录、清理卡与浮动操作栏。岁末/新岁进入时会落下一阵墨金彩屑。
  */
-final class CompleteHome extends LinearLayout {
+final class CompleteHome extends FrameLayout {
     private static final int RECENT_LIMIT = 4;
     private static final TimeZone BEIJING = TimeZone.getTimeZone("Asia/Shanghai");
     private static final SimpleDateFormat HOUR = format("HH:mm");
@@ -44,15 +45,21 @@ final class CompleteHome extends LinearLayout {
     private final TextView rescanButton;
     private final TextView allButton;
     private final ScrollView scroll;
+    private final LinearLayout festivalStrip;
+    private final ImageView festivalGlyph;
+    private final TextView festivalText;
+    private final ConfettiView confetti;
     private int shownTotal = -1;
     private int shownShift = -1;
     private ValueAnimator countAnim;
+    private boolean festivalActive;
 
     CompleteHome(Ink ui, Runnable rescan, Runnable viewAll, Consumer<Paper> details,
                  Runnable cleanup) {
         super(ui.context);
         this.ui = ui;
-        setOrientation(VERTICAL);
+        LinearLayout column = ui.column();
+        addView(column, new LayoutParams(MATCH_PARENT, MATCH_PARENT));
 
         scroll = new ScrollView(ui.context);
         scroll.setFillViewport(true);
@@ -61,35 +68,34 @@ final class CompleteHome extends LinearLayout {
         scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         LinearLayout body = ui.column();
         body.setGravity(Gravity.TOP);
-        body.setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(12));
+        body.setPadding(ui.dp(14), ui.dp(2), ui.dp(14), ui.dp(6));
         scroll.addView(body, new ScrollView.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-        addView(scroll, new LayoutParams(MATCH_PARENT, 0, 1f));
+        column.addView(scroll, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f));
 
-        // 完成主卡
+        // ---- 完工笺主卡
         boolean stacked = ui.largeType();
         LinearLayout summary = ui.column();
-        summary.setBackground(ui.strokeCorners(ui.surfaceLow, 28, 28, 12, 28,
+        summary.setBackground(ui.strokeCorners(ui.surfaceLow, 26, 26, 26, 26,
                 ui.outlineVariant, 1f));
-        summary.setElevation(ui.dp(1));
+        summary.setElevation(ui.dp(1.5f));
 
         LinearLayout hero = new LinearLayout(ui.context);
-        hero.setOrientation(stacked ? VERTICAL : HORIZONTAL);
+        hero.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         hero.setGravity(stacked ? Gravity.START : Gravity.CENTER_VERTICAL);
-        hero.setPadding(ui.dp(15), ui.dp(14), ui.dp(15), ui.dp(13));
+        hero.setPadding(ui.dp(15), ui.dp(12), ui.dp(15), ui.dp(10));
         seal = new ImageView(ui.context);
-        seal.setImageResource(R.drawable.ic_check);
-        seal.setImageTintList(ColorStateList.valueOf(ui.onSuccessContainer));
+        seal.setImageResource(R.drawable.ic_seal_done);
+        seal.setImageTintList(ColorStateList.valueOf(ui.tertiary));
         seal.setScaleType(ImageView.ScaleType.CENTER);
-        seal.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
-        seal.setBackground(ui.corners(ui.successContainer, 18, 18, 5, 18));
+        seal.setRotation(-6f);
         seal.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
 
         LinearLayout heroText = ui.column();
-        heroText.setPadding(stacked ? 0 : ui.dp(13), stacked ? ui.dp(10) : 0, 0, 0);
+        heroText.setPadding(stacked ? 0 : ui.dp(14), stacked ? ui.dp(10) : 0, 0, 0);
         TextView eyebrow = ui.text("全部完成", 11.5f, ui.success, true);
-        eyebrow.setLetterSpacing(0.1f);
+        eyebrow.setLetterSpacing(0.12f);
         heroText.addView(eyebrow);
-        TextView heroTitle = ui.serif("纸单已全部打印", stacked ? 21 : 22, ui.onSurface);
+        TextView heroTitle = ui.serif("纸单已全部打印", stacked ? 21 : 22.5f, ui.onSurface);
         heroTitle.setPadding(0, ui.dp(3), 0, 0);
         if (android.os.Build.VERSION.SDK_INT >= 28) heroTitle.setAccessibilityHeading(true);
         heroText.addView(heroTitle);
@@ -97,13 +103,32 @@ final class CompleteHome extends LinearLayout {
         heroBody.setPadding(0, ui.dp(4), 0, 0);
         heroText.addView(heroBody);
         if (stacked) {
-            hero.addView(seal, new LayoutParams(ui.dp(48), ui.dp(48)));
+            hero.addView(seal, new LayoutParams(ui.dp(56), ui.dp(56)));
             hero.addView(heroText, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         } else {
-            hero.addView(seal, new LayoutParams(ui.dp(50), ui.dp(50)));
-            hero.addView(heroText, new LayoutParams(0, WRAP_CONTENT, 1f));
+            hero.addView(seal, new LayoutParams(ui.dp(58), ui.dp(58)));
+            hero.addView(heroText, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
         }
-        summary.addView(hero, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        summary.addView(hero, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+        // 新岁贺签（仅在岁末/新岁显示）
+        festivalStrip = ui.row();
+        festivalStrip.setPadding(ui.dp(10), ui.dp(7), ui.dp(10), ui.dp(7));
+        festivalStrip.setBackground(ui.rounded(ui.goldContainer, 14));
+        festivalGlyph = new ImageView(ui.context);
+        festivalGlyph.setImageResource(R.drawable.ic_glyph_sui);
+        festivalGlyph.setImageTintList(ColorStateList.valueOf(ui.onGoldContainer));
+        festivalGlyph.setScaleType(ImageView.ScaleType.CENTER);
+        festivalGlyph.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        festivalStrip.addView(festivalGlyph, new LayoutParams(ui.dp(18), ui.dp(18)));
+        festivalText = ui.serif("", 13.5f, ui.onGoldContainer);
+        festivalText.setPadding(ui.dp(8), 0, 0, 0);
+        festivalStrip.addView(festivalText);
+        festivalStrip.setVisibility(GONE);
+        LinearLayout.LayoutParams festivalLp = new LinearLayout.LayoutParams(
+                MATCH_PARENT, WRAP_CONTENT);
+        festivalLp.setMargins(ui.dp(12), 0, ui.dp(12), ui.dp(8));
+        summary.addView(festivalStrip, festivalLp);
 
         View divider = new View(ui.context);
         divider.setBackgroundColor(ui.outlineVariant);
@@ -121,18 +146,18 @@ final class CompleteHome extends LinearLayout {
             }
             LinearLayout tile = stacked ? ui.row() : ui.column();
             tile.setGravity(stacked ? Gravity.CENTER_VERTICAL : Gravity.START);
-            tile.setPadding(ui.dp(15), ui.dp(9), ui.dp(12), ui.dp(10));
+            tile.setPadding(ui.dp(15), ui.dp(8), ui.dp(12), ui.dp(9));
             tile.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
-            TextView value = ui.text("—", stacked ? 19 : 21, ui.onSurface, true);
+            TextView value = ui.text("—", stacked ? 19 : 24, ui.onSurface, true);
             value.setFontFeatureSettings("tnum");
             TextView label = ui.text(labels[i], stacked ? 12.5f : 11.5f,
                     ui.onSurfaceVariant, false);
             if (stacked) {
                 label.setPadding(ui.dp(10), 0, 0, 0);
                 tile.addView(value, new LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
-                tile.addView(label, new LayoutParams(0, WRAP_CONTENT, 1f));
+                tile.addView(label, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
             } else {
-                label.setPadding(ui.dp(1), ui.dp(2), 0, 0);
+                label.setPadding(ui.dp(1), ui.dp(3), 0, 0);
                 tile.addView(value, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
                 tile.addView(label, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
             }
@@ -156,10 +181,10 @@ final class CompleteHome extends LinearLayout {
         summary.addView(metrics, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         body.addView(summary, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
-        // 最近打印
+        // ---- 最近打印
         LinearLayout recentHeader = ui.row();
         recentHeader.setPadding(ui.dp(4), ui.dp(4), 0, 0);
-        TextView recentTitle = ui.serif("最近打印", 15.5f, ui.onSurface);
+        TextView recentTitle = ui.serif("最近打印", 16, ui.onSurface);
         if (android.os.Build.VERSION.SDK_INT >= 28) recentTitle.setAccessibilityHeading(true);
         recentHeader.addView(recentTitle, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
         allLink = ui.textButton("");
@@ -172,7 +197,7 @@ final class CompleteHome extends LinearLayout {
         body.addView(recentHeader, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
         LinearLayout recentList = ui.column();
-        recentList.setPadding(0, ui.dp(4), 0, 0);
+        recentList.setPadding(0, ui.dp(2), 0, 0);
         for (int i = 0; i < RECENT_LIMIT; i++) {
             PaperSlipView row = new PaperSlipView(ui, p -> {}, details, p -> {}, p -> {});
             row.setVisibility(GONE);
@@ -181,13 +206,14 @@ final class CompleteHome extends LinearLayout {
         }
         body.addView(recentList, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
-        // 清理卡
+        // ---- 清理卡
         LinearLayout cleanCard = ui.row();
-        cleanCard.setPadding(ui.dp(12), ui.dp(10), ui.dp(8), ui.dp(10));
-        cleanCard.setBackground(ui.ripple(ui.surfaceContainer, 20, ui.onSurface));
+        cleanCard.setPadding(ui.dp(12), ui.dp(11), ui.dp(8), ui.dp(11));
+        cleanCard.setBackground(ui.strokeCorners(ui.surfaceContainer, 20, 20, 20, 20,
+                Ink.withAlpha(ui.outlineVariant, 0.5f), 0.8f));
         LinearLayout.LayoutParams cleanParams = new LinearLayout.LayoutParams(
                 MATCH_PARENT, WRAP_CONTENT);
-        cleanParams.topMargin = ui.dp(10);
+        cleanParams.topMargin = ui.dp(8);
         ImageView cleanIcon = new ImageView(ui.context);
         cleanIcon.setImageResource(R.drawable.ic_clean);
         cleanIcon.setImageTintList(ColorStateList.valueOf(ui.onSurfaceVariant));
@@ -219,13 +245,16 @@ final class CompleteHome extends LinearLayout {
         cleanCard.setOnClickListener(v -> cleanup.run());
         body.addView(cleanCard, cleanParams);
 
-        // 固定底部操作区
+        // ---- 浮动底栏
+        FrameLayout dockWrap = new FrameLayout(ui.context);
+        dockWrap.setPadding(ui.dp(12), ui.dp(0), ui.dp(12), ui.dp(8));
+        dockWrap.setClipToPadding(false);
         LinearLayout dock = ui.column();
-        dock.setBackground(ui.strokeCorners(ui.surfaceLow, 28, 28, 0, 0,
-                ui.outlineVariant, 0.8f));
+        dock.setBackground(ui.strokeCorners(ui.surfaceLow, 26, 26, 26, 26,
+                ui.outlineVariant, 1f));
         dock.setElevation(ui.dp(6));
         dock.setClipToOutline(true);
-        dock.setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9));
+        dock.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
         LinearLayout actions = stacked ? ui.column() : ui.row();
         rescanButton = ui.button("重新扫描", false);
         rescanButton.setMinHeight(ui.dp(50));
@@ -249,7 +278,13 @@ final class CompleteHome extends LinearLayout {
             actions.addView(allButton, second);
         }
         dock.addView(actions, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-        addView(dock, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        dockWrap.addView(dock, new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT,
+                Gravity.BOTTOM));
+        column.addView(dockWrap, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+        // ---- 墨金彩屑覆盖层（不拦截触摸）
+        confetti = new ConfettiView(ui);
+        addView(confetti, new LayoutParams(MATCH_PARENT, MATCH_PARENT));
     }
 
     private static SimpleDateFormat format(String pattern) {
@@ -287,6 +322,18 @@ final class CompleteHome extends LinearLayout {
         metricLabels[2].setText("最近打印");
         metricTiles[2].setContentDescription("最近打印时间 " + latestLabel);
         metricTiles[1].setContentDescription("本班" + shiftName + "已打印 " + shiftCount + " 份");
+
+        Festival.Info festival = Festival.at(now, ui.style.festival);
+        festivalActive = festival.active();
+        if (festivalActive) {
+            festivalStrip.setVisibility(VISIBLE);
+            festivalGlyph.setImageResource(festival.phase == Festival.Phase.PRE
+                    ? R.drawable.ic_glyph_sui : R.drawable.ic_glyph_xin);
+            festivalText.setText(festival.hero);
+            festivalStrip.setContentDescription(festival.hero);
+        } else {
+            festivalStrip.setVisibility(GONE);
+        }
 
         List<Paper> recent = snapshot == null ? java.util.Collections.emptyList()
                 : snapshot.recentPrinted;
@@ -338,5 +385,6 @@ final class CompleteHome extends LinearLayout {
     void enter() {
         ui.enter(scroll);
         Motion.pop(seal);
+        if (festivalActive) confetti.post(confetti::burst);
     }
 }

@@ -42,4 +42,8 @@
     <color name="sand">#FFF2B696</color>
     <color name="sand_container">#FF5A3120</color>
     <color name="on_sand_container">#FFFFDBC8</color>
+    <!-- 6.0 新岁：墨夜里的古金。 -->
+    <color name="gold">#FFEBC27D</color>
+    <color name="gold_container">#FF4A3A18</color>
+    <color name="on_gold_container">#FFFFE8BD</color>
 </resources>

@@ -7,8 +7,14 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 javac --release 17 -encoding UTF-8 -d "$OUT" \
     test/stub/org/json/JSONObject.java \
+    test/stub/org/json/JSONArray.java \
     src/java/com/zhimei/print/ShiftCalendar.java \
+    src/java/com/zhimei/print/Festival.java \
     src/java/com/zhimei/print/Paper.java \
+    src/java/com/zhimei/print/PrintPack.java \
+    src/java/com/zhimei/print/SnapshotCodec.java \
+    test/java/com/zhimei/print/FestivalTest.java \
+    test/java/com/zhimei/print/SnapshotCodecTest.java \
     src/java/com/zhimei/print/PdfMerger.java \
     src/java/com/zhimei/print/DoorWatermark.java \
     test/java/com/zhimei/print/DoorWatermarkTest.java \
@@ -28,3 +34,5 @@ java -cp "$OUT" com.zhimei.print.DoorWatermarkTest
 java -cp "$OUT" com.zhimei.print.PrintCopiesTest
 java -cp "$OUT" com.zhimei.print.PageGestureTest
 java -cp "$OUT" com.zhimei.print.ParallelMergeTest
+java -cp "$OUT" com.zhimei.print.FestivalTest
+java -cp "$OUT" com.zhimei.print.SnapshotCodecTest

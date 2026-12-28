@@ -26,6 +26,16 @@ final class Notice {
     private IntSupplier liftPx = () -> 0;
     private Runnable pendingAction;
     private boolean showing;
+    private int appliedBottomMargin = -1;
+    private boolean watching;
+    private final android.view.ViewTreeObserver.OnPreDrawListener liftWatcher =
+            new android.view.ViewTreeObserver.OnPreDrawListener() {
+                @Override
+                public boolean onPreDraw() {
+                    if (showing) syncLift();
+                    return true;
+                }
+            };
 
     Notice(Activity activity, Ink ui, FrameLayout root) {
         this.ui = ui;
@@ -90,12 +100,17 @@ final class Notice {
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         int side = ui.dp(14);
         lp.setMargins(side, 0, side, liftPx.getAsInt() + ui.dp(12));
+        appliedBottomMargin = lp.bottomMargin;
         if (bar.getParent() == null) root.addView(bar, lp);
         else {
             if (bar.getLayoutParams() instanceof FrameLayout.LayoutParams) {
                 ((FrameLayout.LayoutParams) bar.getLayoutParams()).bottomMargin = lp.bottomMargin;
                 bar.setLayoutParams(bar.getLayoutParams());
             }
+        }
+        if (!watching) {
+            watching = true;
+            bar.getViewTreeObserver().addOnPreDrawListener(liftWatcher);
         }
         // 让文字宽度自适应，但不超过屏幕宽度。
         int maxWidth = root.getWidth() > 0 ? root.getWidth() - ui.dp(28)
@@ -106,6 +121,19 @@ final class Notice {
         showing = true;
         Motion.reveal(bar, wasShowing ? ui.dp(6) : ui.dp(18));
         handler.postDelayed(autoHide, hasAction ? 5200 : 2800);
+    }
+
+    /** 底栏在这一帧之后才显示/收起时，墨条在绘制前自动抬到它上方。 */
+    private void syncLift() {
+        if (bar.getParent() == null) return;
+        if (!(bar.getLayoutParams() instanceof FrameLayout.LayoutParams params)) return;
+        int target = liftPx.getAsInt() + ui.dp(12);
+        if (target == appliedBottomMargin && params.bottomMargin == target) return;
+        appliedBottomMargin = target;
+        if (params.bottomMargin != target) {
+            params.bottomMargin = target;
+            bar.setLayoutParams(params);
+        }
     }
 
     void dismiss() {

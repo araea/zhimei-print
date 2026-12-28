@@ -25,6 +25,8 @@ final class ShiftCalendar {
             DateTimeFormatter.ofPattern("MM-dd EEE", Locale.CHINA);
     private static final DateTimeFormatter FULL_DATE =
             DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.CHINA);
+    private static final DateTimeFormatter DAY_WEEK =
+            DateTimeFormatter.ofPattern("MM-dd EEE", Locale.CHINA);
 
     private ShiftCalendar() {}
 
@@ -62,6 +64,12 @@ final class ShiftCalendar {
 
     static String hourMinute(long timestamp) {
         return CLOCK.format(Instant.ofEpochMilli(timestamp).atZone(ZONE));
+    }
+
+    /** 报头第二行的日期与当前班次，例如「12-29 周二 · 夜班」。 */
+    static String currentDayLine(long now) {
+        ZonedDateTime local = Instant.ofEpochMilli(now).atZone(ZONE);
+        return DAY_WEEK.format(local) + " · " + currentShiftName(now);
     }
 
     static Info describe(long shiftStart, long now) {

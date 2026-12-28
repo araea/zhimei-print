@@ -20,13 +20,16 @@ import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * 纸单票签（自绘单 View）：左侧「序」印、标题与印章徽标、等宽单号（末四位加粗）、摘要与时间。
+ * 纸单票签（自绘单 View）：左侧朱/靛「序」印、标题与方向徽标、点线目次、等宽单号
+ * （末四位加粗）、摘要与时间。
  *
- * <p>整行用一个 Canvas View 绘制，替代原先 11 个嵌套 View：测量 O(1)、绑定零新视图、
- * 滚动时不再触发布局遍历。支持未打印/已打印/文件夹子行/多选勾选/大字号重排与搜索朱批高亮。</p>
+ * <p>6.0 把密集布局的全部排印测量结果（标题省略、徽标位置、单号分段、点线起止）在绑定或
+ * 宽度变化时一次算好，滚动绘制只做 drawText；查找激活时才走逐段朱批高亮的动态路径。
+ * 整行仍是一个 Canvas View，支持大字号纵向重排、多选与整行朗读。</p>
  */
 final class PaperSlipView extends View {
     private static final String ELLIPSIS = "…";
@@ -84,7 +87,6 @@ final class PaperSlipView extends View {
     private boolean hasMore;
     private String query = "";
     private String description = "";
-    private String spokenExtra = "";
     private boolean showCheckGlyph;
     private boolean updatedRow;
 
@@ -94,6 +96,36 @@ final class PaperSlipView extends View {
     private StaticLayout stackSummary;
     private int stackWidth = -1;
     private int stackHeight;
+
+    // 密集布局的一次性排印缓存（宽度或内容变化时失效）
+    private int denseWidth = -1;
+    private int denseHeight;
+    private float denseTextX;
+    private float denseTextRight;
+    private float denseMaxText;
+    private float denseTop;
+    private float line1;
+    private float line2;
+    private float line3;
+    private float baseline1;
+    private float baseline2;
+    private float denseBaseline3;
+    private float titleCenter;
+    private String denseTitle = "";
+    private float denseTitleW;
+    private boolean denseBadgeVisible;
+    private float denseBadgeX;
+    private float denseBadgeW;
+    private String denseSummary = "";
+    private float denseTimeW;
+    private boolean denseLeaderVisible;
+    private float denseLeaderStart;
+    private float denseLeaderEnd;
+    private int codeCount;
+    private final String[] codeTexts = new String[4];
+    private final float[] codeX = new float[4];
+    private final boolean[] codeBold = new boolean[4];
+    private final boolean[] codeInk = new boolean[4];
 
     // 更多按钮命中与按压
     private final RectF moreRect = new RectF();
@@ -115,10 +147,10 @@ final class PaperSlipView extends View {
         cardMid = dp(Ink.CARD_MID);
         nestedEdge = dp(Ink.CARD_NESTED_EDGE);
         nestedMid = dp(Ink.CARD_NESTED_MID);
-        textStart = dp(12) + stampSize + dp(11);
+        textStart = dp(12) + stampSize + dp(12);
         moreWidth = dp(44);
-        vpad = dp(compact ? 8 : relaxed ? 12 : 10);
-        gap = dp(compact ? 1 : 2);
+        vpad = dp(compact ? 9 : relaxed ? 13 : 11);
+        gap = dp(compact ? 1.5f : 2.5f);
         setClickable(true);
         setFocusable(true);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
@@ -161,6 +193,8 @@ final class PaperSlipView extends View {
         String next = lowerQuery == null ? "" : lowerQuery;
         if (!next.equals(query)) {
             query = next;
+            denseWidth = -1;
+            invalidate();
         }
     }
 
@@ -279,6 +313,7 @@ final class PaperSlipView extends View {
         // 行高由内容决定（单号、摘要有无）：ListView 复用的行只在 isLayoutRequested()
         // 时重新测量，必须请求一次布局，否则会沿用上一条纸单的旧高度而让文字顶出卡片。
         stackWidth = -1;
+        denseWidth = -1;
         applyNormalStampStyle();
         requestLayout();
         invalidate();
@@ -324,6 +359,7 @@ final class PaperSlipView extends View {
         stampSub = "序";
         applyBackground();
         stackWidth = -1;
+        denseWidth = -1;
         requestLayoutInvalidate();
     }
 
@@ -339,7 +375,7 @@ final class PaperSlipView extends View {
     void updateOrder(Map<String, Integer> orders) {
         if (!selectable || paper == null) return;
         Integer next = orders.get(paper.name);
-        if (java.util.Objects.equals(order, next)) return;
+        if (Objects.equals(order, next)) return;
         order = next;
         marked = next != null;
         showCheckGlyph = false;
@@ -363,13 +399,13 @@ final class PaperSlipView extends View {
         int fill;
         int stroke = 0;
         if (marked && selectable) {
-            fill = 1; // primaryContainer
+            fill = 1;
             stroke = 1;
         } else if (marked && !selectable) {
             fill = 1;
             stroke = 1;
         } else {
-            fill = 0; // surfaceLow
+            fill = 0;
         }
         return fill * 1000 + stroke * 100 + (nested ? 50 : 0) + (first ? 10 : 0)
                 + (last ? 5 : 0) + (checkMode ? 2 : 0) + (selectable ? 1 : 0);
@@ -380,11 +416,10 @@ final class PaperSlipView extends View {
         if (key == shapeKey) return;
         shapeKey = key;
         boolean selectedFill = marked && (selectable || checkMode || paper == null);
-        // 预览/多选/选择态的强调底色
         if (paper == null && marked) selectedFill = true;
         int fill = selectedFill ? ui.primaryContainer : ui.surfaceLow;
-        int stroke = selectedFill ? ui.primary : ui.outlineVariant;
-        float strokeW = selectedFill ? (selectable ? 1.6f : 1.2f) : 1f;
+        int stroke = selectedFill ? ui.primary : Ink.withAlpha(ui.outlineVariant, 0.78f);
+        float strokeW = selectedFill ? (selectable ? 1.7f : 1.3f) : 0.9f;
         float tl = nested ? (first ? nestedEdge : nestedMid) : (first ? cardEdge : cardMid);
         float bl = nested ? (first ? nestedEdge : nestedMid) : (first ? cardEdge : cardMid);
         float tr = nested ? (last ? nestedEdge : nestedMid) : (last ? cardEdge : cardMid);
@@ -398,19 +433,19 @@ final class PaperSlipView extends View {
     // ------------------------------------------------------------------ 测量
 
     private float titleSize() {
-        return (relaxed ? 17.5f : compact ? 15.5f : 16.5f) * scaled;
+        return (relaxed ? 18f : compact ? 15.5f : 17f) * scaled;
     }
 
     private float codeSize() {
-        return (relaxed ? 13.5f : compact ? 12f : 12.5f) * scaled;
+        return (relaxed ? 13.6f : compact ? 12f : 12.8f) * scaled;
     }
 
     private float summarySize() {
-        return (relaxed ? 13.5f : 12.5f) * scaled;
+        return (relaxed ? 14f : 13.2f) * scaled;
     }
 
     private float timeSize() {
-        return 12.5f * scaled;
+        return 12.3f * scaled;
     }
 
     private boolean hasCodes() {
@@ -446,11 +481,11 @@ final class PaperSlipView extends View {
         int content = Math.max(1, width - inset - ui.dp(30));
         int stampBlock = Math.round(stampSize) + ui.dp(11);
         int titleW = Math.max(1, content - stampBlock - (hasMore ? Math.round(moreWidth) : 0));
-        stackTitle = buildLayout(titleText, relaxed ? 17.5f : compact ? 15.5f : 16.5f,
+        stackTitle = buildLayout(titleText, relaxed ? 18f : compact ? 15.5f : 17f,
                 Ink.SANS_BOLD, ui.onSurface, titleW, 3, 1.08f);
         String codes = joinCodes();
         stackCodes = codes.isEmpty() ? null
-                : buildLayout(codes, 12.5f, Ink.MONO, ui.onSurfaceVariant, content, 2, 1.1f);
+                : buildLayout(codes, 12.8f, Ink.MONO, ui.onSurfaceVariant, content, 2, 1.1f);
         stackSummary = summaryText.isEmpty() ? null
                 : buildLayout(summaryText, 13.5f, Ink.SANS, ui.onSurfaceVariant, content,
                 Integer.MAX_VALUE, 1.1f);
@@ -467,14 +502,161 @@ final class PaperSlipView extends View {
         return codesLeft + "  " + codesRight;
     }
 
+    /** 在给定字体/字号下截断加省略号；返回适合直接 drawText 的字符串。 */
+    private String fitText(String text, float maxWidth) {
+        if (text == null || text.isEmpty() || maxWidth <= 0) return "";
+        float w = textPaint.measureText(text);
+        if (w <= maxWidth) return text;
+        float ellipsisW = textPaint.measureText(ELLIPSIS);
+        if (ellipsisW > maxWidth) return "";
+        float budget = maxWidth - ellipsisW;
+        int lo = 0;
+        int hi = text.length();
+        while (lo < hi) {
+            int mid = (lo + hi + 1) >>> 1;
+            if (textPaint.measureText(text, 0, mid) <= budget) lo = mid;
+            else hi = mid - 1;
+        }
+        return lo > 0 ? text.substring(0, lo) + ELLIPSIS : ELLIPSIS;
+    }
+
+    /** 密集布局的一次性排印计算：测量、省略、徽标/点线/单号分段位置全部缓存。 */
+    private void ensureDense(int w) {
+        if (stacked || denseWidth == w) return;
+        denseWidth = w;
+        float textX = (nested ? dp(12) : 0f) + textStart;
+        float textRight = w - (hasMore ? moreWidth : dp(12));
+        float maxText = Math.max(0, textRight - textX);
+        line1 = titleSize() * 1.32f;
+        line2 = hasCodes() ? codeSize() * 1.34f : 0f;
+        line3 = summaryText.isEmpty() ? 0f : summarySize() * 1.36f;
+        float total = line1 + (line2 > 0 ? gap + line2 : 0) + (line3 > 0 ? gap + line3 : 0);
+        denseHeight = Math.max(Math.round(vpad * 2 + total), ui.dp(compact ? 54 : 58));
+        denseTextX = textX;
+        denseTextRight = textRight;
+        denseMaxText = maxText;
+        denseTop = (denseHeight - total) / 2f;
+
+        // 时间
+        denseTimeW = 0f;
+        if (!timeText.isEmpty()) {
+            textPaint.setTypeface(Ink.SANS_MEDIUM);
+            textPaint.setTextSize(timeSize());
+            denseTimeW = textPaint.measureText(timeText);
+        }
+        // 标题与徽标
+        textPaint.setTypeface(Ink.SANS_BOLD);
+        textPaint.setTextSize(titleSize());
+        textPaint.getFontMetrics(fm);
+        baseline1 = denseTop - fm.ascent;
+        titleCenter = baseline1 + (fm.ascent + fm.descent) / 2f;
+        float badgeRaw = 0f;
+        float badgeH = dp(21);
+        if (hasBadge) {
+            textPaint.setTypeface(Ink.SANS_BOLD);
+            textPaint.setTextSize(11f * scaled);
+            badgeRaw = textPaint.measureText(badgeText) + dp(13);
+        }
+        float titleMax = maxText - (denseTimeW > 0 ? denseTimeW + dp(7) : 0)
+                - (hasBadge ? badgeRaw + dp(7) : 0);
+        textPaint.setTypeface(Ink.SANS_BOLD);
+        textPaint.setTextSize(titleSize());
+        denseTitle = fitText(titleText, Math.max(0, titleMax));
+        denseTitleW = denseTitle.isEmpty() ? 0f : Math.min(maxText, textPaint.measureText(denseTitle));
+        float actualTitle = Math.min(textPaint.measureText(titleText), Math.max(0, titleMax));
+        denseBadgeVisible = false;
+        denseBadgeX = 0;
+        denseBadgeW = 0;
+        if (hasBadge) {
+            float bx = textX + actualTitle + (actualTitle >= titleMax - 0.5f ? dp(6) : dp(7));
+            float right = Math.min(bx + badgeRaw, textRight - (denseTimeW > 0 ? denseTimeW + dp(5) : 0));
+            if (right - bx >= dp(22)) {
+                denseBadgeVisible = true;
+                denseBadgeX = bx;
+                denseBadgeW = right - bx;
+            }
+        }
+        // 目次点线：标题（与徽标）之后到时间之前的留白里点一串淡墨点
+        float leaderLeft = textX + actualTitle + dp(7)
+                + (denseBadgeVisible ? denseBadgeW + dp(7) : 0);
+        float leaderRight = textRight - (denseTimeW > 0 ? denseTimeW + dp(7) : 0);
+        denseLeaderVisible = denseTimeW > 0 && !hasBadge && actualTitle < titleMax - dp(4)
+                && leaderRight - leaderLeft > dp(14);
+        denseLeaderStart = leaderLeft;
+        denseLeaderEnd = leaderRight;
+
+        // 摘要
+        if (line3 > 0) {
+            textPaint.setTypeface(Ink.SANS);
+            textPaint.setTextSize(summarySize());
+            textPaint.getFontMetrics(fm);
+            denseBaseline3 = denseTop + line1 + (line2 > 0 ? gap + line2 : 0) + gap - fm.ascent;
+            denseSummary = query.isEmpty() ? fitText(summaryText, maxText) : "";
+        } else {
+            denseSummary = "";
+            denseBaseline3 = 0;
+        }
+        // 单号分段（仅无查找词时使用）
+        textPaint.setTypeface(Ink.MONO);
+        textPaint.setTextSize(codeSize());
+        textPaint.getFontMetrics(fm);
+        baseline2 = denseTop + line1 + gap - fm.ascent;
+        codeCount = 0;
+        if (line2 > 0) prepareCodes(maxText);
+    }
+
+    private void prepareCodes(float limitRel) {
+        float cursor = 0f;
+        boolean firstCode = true;
+        if (!codesLeft.isEmpty()) {
+            cursor = addCodePieces(codesLeft, cursor, limitRel);
+            firstCode = false;
+        }
+        if (!codesRight.isEmpty()) {
+            if (!firstCode) {
+                textPaint.setTypeface(Ink.MONO);
+                textPaint.setTextSize(codeSize());
+                cursor += textPaint.measureText("    ");
+                if (cursor >= limitRel - dp(10)) return;
+            }
+            addCodePieces(codesRight, cursor, limitRel);
+        }
+    }
+
+    private float addCodePieces(String code, float x, float limit) {
+        float maxWidth = limit - x;
+        if (maxWidth <= 0) return x;
+        textPaint.setTypeface(Ink.MONO);
+        textPaint.setTextSize(codeSize());
+        int n = code.length();
+        int tail = Math.min(4, n);
+        float headW = textPaint.measureText(code, 0, n - tail);
+        textPaint.setTypeface(Ink.MONO_BOLD);
+        float tailW = textPaint.measureText(code, n - tail, n);
+        if (headW + tailW > maxWidth) {
+            textPaint.setTypeface(Ink.MONO);
+            String fitted = fitText(code, maxWidth);
+            float w = textPaint.measureText(code);
+            if (!fitted.isEmpty()) addPiece(fitted, x, false, false);
+            return Math.min(x + w, limit);
+        }
+        if (n - tail > 0) addPiece(code.substring(0, n - tail), x, false, false);
+        addPiece(code.substring(n - tail), x + headW, ui.style.highlight, ui.style.highlight);
+        return x + headW + tailW;
+    }
+
+    private void addPiece(String text, float x, boolean bold, boolean ink) {
+        if (codeCount >= codeTexts.length || text.isEmpty()) return;
+        codeTexts[codeCount] = text;
+        codeX[codeCount] = x;
+        codeBold[codeCount] = bold;
+        codeInk[codeCount] = ink;
+        codeCount++;
+    }
+
     private int contentHeight() {
         if (stacked) return Math.max(stackHeight, ui.dp(56));
-        float h = vpad * 2;
-        float l1 = titleSize() * 1.34f;
-        h += l1;
-        if (hasCodes()) h += gap + codeSize() * 1.36f;
-        if (!summaryText.isEmpty()) h += gap + summarySize() * 1.38f;
-        return Math.max(Math.round(h), ui.dp(compact ? 52 : 54));
+        return denseHeight;
     }
 
     @Override
@@ -482,9 +664,11 @@ final class PaperSlipView extends View {
         int width = MeasureSpec.getSize(widthMeasureSpec);
         if (stacked) {
             ensureStack(width);
+            setMeasuredDimension(width, Math.max(stackHeight, ui.dp(56)));
+            return;
         }
-        int height = contentHeight();
-        setMeasuredDimension(width, height);
+        ensureDense(width);
+        setMeasuredDimension(width, contentHeight());
     }
 
     @Override
@@ -510,8 +694,10 @@ final class PaperSlipView extends View {
         if (w <= 0 || h <= 0) return;
         if (stacked) {
             drawStacked(canvas, w, h);
+        } else if (query.isEmpty()) {
+            drawDenseCached(canvas, w, h);
         } else {
-            drawDense(canvas, w, h);
+            drawDenseDynamic(canvas, w, h);
         }
         if (morePressed) {
             fillPaint.setColor(Ink.withAlpha(ui.onSurface, 0.10f));
@@ -519,19 +705,87 @@ final class PaperSlipView extends View {
         }
     }
 
-    private void drawDense(Canvas canvas, int w, int h) {
+    /** 无查找词时的快速路径：只做 drawText / drawRoundRect，不再测量与二分截断。 */
+    private void drawDenseCached(Canvas canvas, int w, int h) {
+        if (denseWidth != w) {
+            ensureDense(w);
+            // getHeight 可能因布局缓存与计算值相差一两个像素，用实际高度重算顶线。
+            float total = line1 + (line2 > 0 ? gap + line2 : 0) + (line3 > 0 ? gap + line3 : 0);
+            float shift = (h - total) / 2f - denseTop;
+            if (Math.abs(shift) > 0.01f) {
+                denseTop += shift;
+                baseline1 += shift;
+                baseline2 += shift;
+                denseBaseline3 += shift;
+                titleCenter += shift;
+            }
+        }
+        drawStamp(canvas, denseTextX - dp(11) - stampSize, (h - stampSize) / 2f);
+
+        // 时间
+        if (!timeText.isEmpty()) {
+            textPaint.setTypeface(Ink.SANS_MEDIUM);
+            textPaint.setTextSize(timeSize());
+            textPaint.setFontFeatureSettings("tnum");
+            textPaint.setColor(timeSuccess ? ui.success : ui.onSurfaceVariant);
+            textPaint.setTextAlign(Paint.Align.RIGHT);
+            canvas.drawText(timeText, denseTextRight, baseline1, textPaint);
+            textPaint.setTextAlign(Paint.Align.LEFT);
+            textPaint.setFontFeatureSettings(null);
+        }
+        // 目次点线
+        if (denseLeaderVisible) {
+            fillPaint.setColor(Ink.withAlpha(ui.outline, 0.55f));
+            float r = dp(0.8f);
+            float step = dp(5.2f);
+            for (float x = denseLeaderStart; x <= denseLeaderEnd; x += step) {
+                canvas.drawCircle(x, titleCenter + dp(0.5f), r, fillPaint);
+            }
+        }
+        // 标题
+        if (!denseTitle.isEmpty()) {
+            textPaint.setTypeface(Ink.SANS_BOLD);
+            textPaint.setTextSize(titleSize());
+            textPaint.setColor(ui.onSurface);
+            canvas.drawText(denseTitle, denseTextX, baseline1, textPaint);
+        }
+        // 徽标
+        if (denseBadgeVisible) {
+            drawBadgeAt(canvas, denseBadgeX, titleCenter - dp(10.5f), denseBadgeW, dp(21),
+                    badgeText, badgeFill, badgeInk);
+        }
+        // 单号
+        if (codeCount > 0) {
+            for (int i = 0; i < codeCount; i++) {
+                textPaint.setTypeface(codeBold[i] ? Ink.MONO_BOLD : Ink.MONO);
+                textPaint.setTextSize(codeSize());
+                textPaint.setColor(codeInk[i] ? ui.onSurface : ui.onSurfaceVariant);
+                canvas.drawText(codeTexts[i], denseTextX + codeX[i], baseline2, textPaint);
+            }
+        }
+        // 摘要
+        if (!denseSummary.isEmpty()) {
+            textPaint.setTypeface(Ink.SANS);
+            textPaint.setTextSize(summarySize());
+            textPaint.setColor(ui.onSurfaceVariant);
+            canvas.drawText(denseSummary, denseTextX, denseBaseline3, textPaint);
+        }
+        if (hasMore) drawMore(canvas, h);
+    }
+
+    /** 查找激活时的动态路径：逐段绘制并把命中片段落朱批。 */
+    private void drawDenseDynamic(Canvas canvas, int w, int h) {
         float textX = (nested ? dp(12) : 0f) + textStart;
         float textRight = w - (hasMore ? moreWidth : dp(12));
         float maxText = Math.max(0, textRight - textX);
-        float l1 = titleSize() * 1.34f;
-        float l2 = hasCodes() ? codeSize() * 1.36f : 0f;
-        float l3 = summaryText.isEmpty() ? 0f : summarySize() * 1.38f;
+        float l1 = titleSize() * 1.32f;
+        float l2 = hasCodes() ? codeSize() * 1.34f : 0f;
+        float l3 = summaryText.isEmpty() ? 0f : summarySize() * 1.36f;
         float total = l1 + (l2 > 0 ? gap + l2 : 0) + (l3 > 0 ? gap + l3 : 0);
         float top = (h - total) / 2f;
 
         drawStamp(canvas, textX - dp(11) - stampSize, (h - stampSize) / 2f);
 
-        // 第一行：标题 + 徽标 + 时间
         textPaint.setTypeface(Ink.SANS_BOLD);
         textPaint.setTextSize(titleSize());
         textPaint.getFontMetrics(fm);
@@ -566,11 +820,10 @@ final class PaperSlipView extends View {
             float actualTitle = Math.min(titleWidthClipped(titleText, titleMax), titleMax);
             float bx = textX + actualTitle + (actualTitle >= titleMax - 0.5f ? dp(6) : dp(7));
             float right = Math.min(bx + badgeW, textRight - (timeW > 0 ? timeW + dp(5) : 0));
-            if (right - bx >= dp(22)) drawBadge(canvas, bx, titleCenter, right - bx, badgeH,
-                    badgeText, badgeFill, badgeInk);
+            if (right - bx >= dp(22)) drawBadgeAt(canvas, bx, titleCenter - badgeH / 2f,
+                    right - bx, badgeH, badgeText, badgeFill, badgeInk);
         }
 
-        // 第二行：等宽单号
         float y = top + l1;
         if (l2 > 0) {
             y += gap;
@@ -578,10 +831,9 @@ final class PaperSlipView extends View {
             textPaint.setTextSize(codeSize());
             textPaint.getFontMetrics(fm);
             float baseline2 = y - fm.ascent;
-            drawCodes(canvas, textX, baseline2, maxText);
+            drawCodesDynamic(canvas, textX, baseline2, maxText);
             y += l2;
         }
-        // 第三行：摘要
         if (l3 > 0) {
             y += gap;
             textPaint.setTypeface(Ink.SANS);
@@ -591,7 +843,6 @@ final class PaperSlipView extends View {
             drawClipped(canvas, summaryText, textX, baseline3, maxText,
                     ui.onSurfaceVariant, query, ui.tertiary);
         }
-
         if (hasMore) drawMore(canvas, h);
     }
 
@@ -626,7 +877,6 @@ final class PaperSlipView extends View {
                     textPaint.setFontFeatureSettings(null);
                 }
             } else {
-                // 已打印多选：空勾选框（方形印章格）；不可选的行用更淡的描边。
                 strokePaint.setStyle(Paint.Style.STROKE);
                 strokePaint.setStrokeWidth(dp(1.6f));
                 strokePaint.setColor(selectable ? ui.outline : ui.outlineVariant);
@@ -637,6 +887,13 @@ final class PaperSlipView extends View {
         }
         fillPaint.setColor(stampFill);
         canvas.drawRoundRect(x, y, x + size, y + size, rad, rad, fillPaint);
+        // 印面内圈：一圈很淡的同色墨线，像盖在纸上的双线印章
+        strokePaint.setStyle(Paint.Style.STROKE);
+        strokePaint.setStrokeWidth(dp(1.1f));
+        strokePaint.setColor(Ink.withAlpha(stampInk, 0.22f));
+        float inset = dp(2.6f);
+        canvas.drawRoundRect(x + inset, y + inset, x + size - inset, y + size - inset,
+                rad - inset, rad - inset, strokePaint);
         textPaint.setColor(stampInk);
         textPaint.setTextAlign(Paint.Align.CENTER);
         textPaint.setFontFeatureSettings("tnum");
@@ -645,7 +902,6 @@ final class PaperSlipView extends View {
             textPaint.setTypeface(Ink.SANS_BOLD);
             textPaint.setTextSize(17f * scaled);
             float numberW = textPaint.measureText(stampMain);
-            textPaint.setTypeface(Ink.SANS_BOLD);
             textPaint.setTextSize(8.5f * scaled);
             float subW = textPaint.measureText(stampSub);
             float total = numberW + dp(1) + subW;
@@ -684,18 +940,18 @@ final class PaperSlipView extends View {
         strokePaint.setStrokeJoin(Paint.Join.MITER);
     }
 
-    private void drawBadge(Canvas canvas, float x, float center, float width, float height,
-                           String text, int fill, int ink) {
-        textPaint.setTypeface(Ink.SANS_BOLD);
-        textPaint.setTextSize(11f * scaled);
-        textPaint.getFontMetrics(fm);
-        float top = center - height / 2f;
+    private void drawBadgeAt(Canvas canvas, float x, float top, float width, float height,
+                             String text, int fill, int ink) {
         fillPaint.setColor(fill);
         canvas.drawRoundRect(x, top, x + width, top + height, dp(6.5f), dp(6.5f), fillPaint);
-        float textW = textPaint.measureText(text);
+        textPaint.setTypeface(Ink.SANS_BOLD);
+        textPaint.setTextSize(11f * scaled);
         textPaint.setColor(ink);
-        float ty = top + height / 2f - (fm.ascent + fm.descent) / 2f;
-        drawClipped(canvas, text, x + (width - textW) / 2f, ty, width - dp(8), ink, "", 0);
+        textPaint.getFontMetrics(fm);
+        float baseline = top + height / 2f - (fm.ascent + fm.descent) / 2f;
+        float textW = textPaint.measureText(text);
+        float tx = x + Math.max(dp(6.5f), (width - textW) / 2f);
+        drawClipped(canvas, text, tx, baseline, width - dp(6), ink, "", 0);
     }
 
     private void drawMore(Canvas canvas, int h) {
@@ -708,12 +964,12 @@ final class PaperSlipView extends View {
         canvas.drawCircle(cx, cy + dp(5.5f), r, fillPaint);
     }
 
-    private void drawCodes(Canvas canvas, float x, float baseline, float maxWidth) {
+    private void drawCodesDynamic(Canvas canvas, float x, float baseline, float maxWidth) {
         float cursor = x;
         float limit = x + maxWidth;
         boolean firstCode = true;
         if (!codesLeft.isEmpty()) {
-            Float pos = drawCode(canvas, codesLeft, cursor, baseline, limit);
+            Float pos = drawCodeDynamic(canvas, codesLeft, cursor, baseline, limit);
             if (pos == null) return;
             cursor = pos;
             firstCode = false;
@@ -723,17 +979,15 @@ final class PaperSlipView extends View {
                 cursor += textPaint.measureText("    ");
                 if (cursor >= limit - dp(10)) return;
             }
-            drawCode(canvas, codesRight, cursor, baseline, limit);
+            drawCodeDynamic(canvas, codesRight, cursor, baseline, limit);
         }
     }
 
-    /** 等宽单号：末四位使用粗体墨色；查找时整段走朱批高亮。返回结束位置，溢出时返回 null。 */
-    private Float drawCode(Canvas canvas, String code, float x, float baseline, float limit) {
+    private Float drawCodeDynamic(Canvas canvas, String code, float x, float baseline, float limit) {
         float maxWidth = limit - x;
         if (!query.isEmpty() && code.toLowerCase(Locale.ROOT).contains(query)) {
-            float end = drawClippedAdvance(canvas, code, x, baseline, maxWidth,
+            return drawClippedAdvance(canvas, code, x, baseline, maxWidth,
                     ui.onSurfaceVariant, query, ui.tertiary);
-            return end;
         }
         int n = code.length();
         int tail = Math.min(4, n);
@@ -743,9 +997,8 @@ final class PaperSlipView extends View {
         float tailW = textPaint.measureText(code, n - tail, n);
         if (headW + tailW > maxWidth) {
             textPaint.setTypeface(Ink.MONO);
-            float end = drawClippedAdvance(canvas, code, x, baseline, maxWidth,
+            return drawClippedAdvance(canvas, code, x, baseline, maxWidth,
                     ui.onSurfaceVariant, query, ui.tertiary);
-            return end;
         }
         textPaint.setTypeface(Ink.MONO);
         textPaint.setColor(ui.onSurfaceVariant);
@@ -806,7 +1059,6 @@ final class PaperSlipView extends View {
         }
     }
 
-    /** 返回绘制结束位置；若被截断返回上限。 */
     private float drawClippedAdvance(Canvas canvas, String text, float x, float baseline,
                                      float maxWidth, int color, String lowerQuery, int highlight) {
         drawClipped(canvas, text, x, baseline, maxWidth, color, lowerQuery, highlight);
@@ -814,7 +1066,6 @@ final class PaperSlipView extends View {
         return Math.min(x + w, x + maxWidth);
     }
 
-    /** 从 text[start,end) 截取能放下的前缀并补省略号。 */
     private void drawEllipsized(Canvas canvas, String text, int start, int end, float x,
                                 float baseline, float maxWidth, Paint paint) {
         if (end <= start || maxWidth <= 0) return;
@@ -846,18 +1097,14 @@ final class PaperSlipView extends View {
         int textX = inset + ui.dp(15) + Math.round(stampSize) + ui.dp(11);
         float titleTop = stackPad();
 
-        // 序印与勾选框
-        drawStackStamp(canvas, contentLeft, titleTop);
+        drawStamp(canvas, contentLeft, titleTop);
 
-        // 标题（StaticLayout，最多 3 行）
         canvas.save();
         canvas.translate(textX, titleTop);
         if (stackTitle != null) stackTitle.draw(canvas);
         canvas.restore();
         float y = titleTop + (stackTitle == null ? 0 : stackTitle.getHeight()) + ui.dp(4);
 
-        // 徽标 + 时间一行
-        float metaBaseline = y - dp(0);
         textPaint.setTypeface(Ink.SANS_BOLD);
         textPaint.setTextSize(11f * scaled);
         textPaint.getFontMetrics(fm);
@@ -875,7 +1122,6 @@ final class PaperSlipView extends View {
         canvas.drawText(timeText, bx, y - fm.ascent, textPaint);
         y += Math.max(badgeH, Math.round(18 * scaled)) + ui.dp(4);
 
-        // 单号（等宽，可换行）
         if (stackCodes != null) {
             canvas.save();
             canvas.translate(contentLeft, y);
@@ -890,22 +1136,6 @@ final class PaperSlipView extends View {
             canvas.restore();
         }
         if (hasMore) drawMore(canvas, h);
-    }
-
-    private void drawStackStamp(Canvas canvas, float x, float y) {
-        drawStamp(canvas, x, y);
-    }
-
-    private void drawBadgeAt(Canvas canvas, float x, float top, float width, float height,
-                             String text, int fill, int ink) {
-        fillPaint.setColor(fill);
-        canvas.drawRoundRect(x, top, x + width, top + height, dp(6.5f), dp(6.5f), fillPaint);
-        textPaint.setTypeface(Ink.SANS_BOLD);
-        textPaint.setTextSize(11f * scaled);
-        textPaint.setColor(ink);
-        textPaint.getFontMetrics(fm);
-        float base = top + height / 2f - (fm.ascent + fm.descent) / 2f;
-        canvas.drawText(text, x + dp(6.5f), base, textPaint);
     }
 
     // ------------------------------------------------------------------ 触摸（行尾 ⋮）

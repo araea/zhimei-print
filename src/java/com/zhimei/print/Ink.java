@@ -21,10 +21,11 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * 纸墨 · 印坊 5.0 设计系统的唯一入口：颜色角色、排印、形状、涟漪、焦点与系统栏。
+ * 纸墨 · 印坊 6.0 设计系统的唯一入口：颜色角色、排印、形状、涟漪、焦点与系统栏。
  *
- * <p>颜色角色在浅/深两套纸墨基调上由四套主色派生；字体区分衬线标题（宋体韵）、
- * 无衬线正文与等宽编码；按压、弹层与翻页动效统一走 {@link Motion}。</p>
+ * <p>颜色角色在浅/深两套纸墨基调上由四套主色派生，6.0 新增古金（岁末吉签）与看样台墨色
+ * （PDF 预览底）；字体区分衬线标题（宋体韵）、无衬线正文与等宽编码；按压、弹层与翻页
+ * 动效统一走 {@link Motion}；岁末/新岁装饰由 {@link Backdrop} 与 {@link Festival} 提供。</p>
  */
 final class Ink {
     static final int RADIUS_M = 16;
@@ -106,6 +107,12 @@ final class Ink {
     final int onWarningContainer;
     final int errorContainer;
     final int onErrorContainer;
+    final int gold;
+    final int goldContainer;
+    final int onGoldContainer;
+    /** 看样台：全屏 PDF 预览里衬白纸的墨色底与纸白字。 */
+    final int bench;
+    final int benchInk;
     final boolean dark;
 
     final Appearance style;
@@ -151,6 +158,11 @@ final class Ink {
         onError = color(R.color.on_error);
         errorContainer = color(R.color.error_container);
         onErrorContainer = color(R.color.on_error_container);
+        gold = color(R.color.gold);
+        goldContainer = color(R.color.gold_container);
+        onGoldContainer = color(R.color.on_gold_container);
+        bench = dark ? 0xFF0C0B09 : 0xFF211E19;
+        benchInk = dark ? 0xFFF2ECDF : 0xFFFFF8EC;
     }
 
     static Ink of(Context context) {
@@ -196,6 +208,19 @@ final class Ink {
         view.setIncludeFontPadding(false);
         view.setTypeface(strong ? SANS_BOLD : SANS);
         view.setLineSpacing(dp(2), 1f);
+        return view;
+    }
+
+    /** 等宽单号：看板、出库单、页码、份数数字。 */
+    TextView mono(CharSequence value, float sizeSp, int color, boolean strong) {
+        TextView view = text(value, sizeSp, color, strong);
+        view.setTypeface(strong ? MONO_BOLD : MONO);
+        view.setFontFeatureSettings("tnum");
+        return view;
+    }
+
+    TextView tabular(TextView view) {
+        view.setFontFeatureSettings("tnum");
         return view;
     }
 
@@ -246,6 +271,22 @@ final class Ink {
     Drawable paper() {
         return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{surface, mix(surface, surfaceContainer, 0.55f)});
+    }
+
+    /** 6.0 纸面：渐变 + 纤维 + 岁末新岁梅枝金屑（见 {@link Backdrop}）。 */
+    Drawable backdrop(Festival.Info festival) {
+        return new Backdrop(this, festival);
+    }
+
+    /** 报头或弹层里的柔和小胶囊（如岁末吉签、状态标签）。 */
+    TextView chip(CharSequence label, int fill, int ink) {
+        TextView view = text(label, 11, ink, true);
+        view.setGravity(Gravity.CENTER);
+        view.setLetterSpacing(0.03f);
+        view.setPadding(dp(8), dp(3), dp(8), dp(3));
+        view.setBackground(rounded(fill, 20));
+        view.setMaxLines(1);
+        return view;
     }
 
     GradientDrawable rounded(int fill, float radiusDp) {

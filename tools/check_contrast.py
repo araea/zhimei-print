@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""按 WCAG 2.2 相对亮度公式校验纸墨 5.0 两套主题与四套主色的对比度。"""
+"""按 WCAG 2.2 相对亮度公式校验纸墨 6.0 两套主题与四套主色的对比度。"""
 import re
 import sys
 from pathlib import Path
@@ -41,6 +41,8 @@ ROLE_PAIRS = [
     ("on_warning_container", "warning_container", 4.5), ("warning", "surface", 4.5),
     ("on_error", "error", 4.5), ("error", "surface", 4.5),
     ("on_error_container", "error_container", 4.5),
+    ("gold", "surface", 4.5), ("gold", "surface_container_low", 4.5),
+    ("on_gold_container", "gold_container", 4.5),
 ]
 
 PALETTES = ["primary", "ink", "pine", "sand"]

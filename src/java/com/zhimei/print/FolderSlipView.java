@@ -60,7 +60,7 @@ final class FolderSlipView extends View {
         scaled = getResources().getDisplayMetrics().scaledDensity;
         compact = ui.style.density == 0;
         stacked = ui.largeType();
-        height = dp(compact ? 52 : stacked ? 68 : ui.style.density == 2 ? 62 : 56);
+        height = dp(compact ? 54 : stacked ? 70 : ui.style.density == 2 ? 64 : 58);
         inset = dp(2);
         folderIcon = ui.context.getDrawable(R.drawable.ic_folder).mutate();
         folderOpenIcon = ui.context.getDrawable(R.drawable.ic_folder_open).mutate();
@@ -184,7 +184,7 @@ final class FolderSlipView extends View {
                 : ui.onSurfaceVariant;
 
         // 左侧：文件夹图标或勾选框
-        float iconSize = dp(34);
+        float iconSize = dp(36);
         float iconLeft = dp(10);
         float iconTop = h / 2f - iconSize / 2f;
         if (selecting) {
@@ -242,7 +242,7 @@ final class FolderSlipView extends View {
         }
 
         // 文本区
-        float textX = dp(54);
+        float textX = dp(57);
         float textRight = w - dp(44);
         float avail = Math.max(0, textRight - textX);
 
@@ -252,8 +252,8 @@ final class FolderSlipView extends View {
         float badgeW = badge.isEmpty() ? 0 : textPaint.measureText(badge) + dp(12);
         float badgeH = dp(20);
 
-        float titleSize = (compact ? 14.5f : 15f) * scaled;
-        float metaSize = 12f * scaled;
+        float titleSize = (compact ? 15f : 16f) * scaled;
+        float metaSize = 12.2f * scaled;
         float line1 = titleSize * 1.32f;
         float line2 = metaSize * 1.34f;
         float total = line1 + line2;

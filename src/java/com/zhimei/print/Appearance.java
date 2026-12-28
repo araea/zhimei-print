@@ -29,6 +29,8 @@ final class Appearance {
     int density = 1;
     boolean highlight = true;
     boolean contrast;
+    /** 岁末 / 新岁的氛围装饰（只在 12-20 至次年 01-10 自动出现）。 */
+    boolean festival = true;
 
     static Appearance read(Context context) {
         SharedPreferences prefs = context.getSharedPreferences("appearance", Context.MODE_PRIVATE);
@@ -40,6 +42,7 @@ final class Appearance {
         style.density = prefs.getInt("density", 1);
         style.highlight = prefs.getBoolean("highlight", true);
         style.contrast = prefs.getBoolean("contrast", false);
+        style.festival = prefs.getBoolean("festival", true);
         return style;
     }
 
@@ -47,7 +50,7 @@ final class Appearance {
         context.getSharedPreferences("appearance", Context.MODE_PRIVATE).edit()
                 .putString("palette", palette.name()).putInt("mode", mode)
                 .putInt("density", density).putBoolean("highlight", highlight)
-                .putBoolean("contrast", contrast).apply();
+                .putBoolean("contrast", contrast).putBoolean("festival", festival).apply();
     }
 
     boolean dark(Context context) {

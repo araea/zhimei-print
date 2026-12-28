@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.zhimei.print"
-    android:versionCode="41"
-    android:versionName="5.0.1">
+    android:versionCode="42"
+    android:versionName="6.0.0">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
 
@@ -17,6 +17,11 @@
 
     <queries>
         <package android:name="com.huawei.smarthome" />
+        <!-- 6.0：在 Android 11+ 上发现系统「文档」应用来打开 PDF。 -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/pdf" />
+        </intent>
     </queries>
 
     <application

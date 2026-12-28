@@ -33,6 +33,7 @@ final class PagerTabs extends ViewGroup {
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint tick = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float pad;
     private final float gap;
     private final float indicatorRadius;
@@ -48,11 +49,12 @@ final class PagerTabs extends ViewGroup {
         indicatorRadius = ui.dp(Ink.PILL - 4);
         setWillNotDraw(false);
         setClipChildren(false);
-        setBackground(ui.rounded(ui.surfaceContainer, Ink.PILL));
+        setBackground(ui.stroked(ui.surfaceContainer, Ink.PILL,
+                Ink.withAlpha(ui.outlineVariant, 0.62f), 0.9f));
 
         for (int i = 0; i < tabs.length; i++) {
             final int index = i;
-            TextView tab = ui.text("", ui.largeType() ? 14 : 14.5f, ui.onSurfaceVariant, true);
+            TextView tab = ui.text("", ui.largeType() ? 14 : 15f, ui.onSurfaceVariant, true);
             tab.setGravity(Gravity.CENTER);
             tab.setMaxLines(ui.largeType() ? 2 : 1);
             tab.setMinHeight(ui.dp(44));
@@ -168,6 +170,10 @@ final class PagerTabs extends ViewGroup {
         float top = pad;
         float bottom = h - pad;
 
+        // 底片下沿一层极轻的投影，让选中的纸片像被墨块托起
+        shadow.setColor(Ink.withAlpha(ui.dark ? 0xFF000000 : ui.onSurface, 0.10f));
+        canvas.drawRoundRect(indLeft, top + ui.dp(1.6f), indRight, bottom + ui.dp(1.6f),
+                indicatorRadius, indicatorRadius, shadow);
         fill.setColor(ui.dark ? ui.surfaceContainerHigh : ui.surfaceLow);
         canvas.drawRoundRect(indLeft, top, indRight, bottom, indicatorRadius, indicatorRadius, fill);
         stroke.setStyle(Paint.Style.STROKE);
@@ -180,8 +186,8 @@ final class PagerTabs extends ViewGroup {
         // 底片底部一枚墨色短横，指示当前页签
         float cx = (indLeft + indRight) / 2f;
         tick.setColor(ui.primary);
-        float tickW = ui.dp(14);
-        float tickH = ui.dp(2.4f);
+        float tickW = ui.dp(16);
+        float tickH = ui.dp(2.6f);
         float tickBottom = bottom - ui.dp(5.5f);
         canvas.drawRoundRect(cx - tickW / 2f, tickBottom - tickH, cx + tickW / 2f, tickBottom,
                 tickH / 2f, tickH / 2f, tick);

@@ -7,7 +7,9 @@
 ```sh
 ./build.sh             # build/ZhimeiPrint.apk
 ./build.sh --install   # root 安装、授予所有文件访问并打开
-./test.sh              # 纯 JVM 回归：班次/分组、份数、水印、指纹与翻页手势
+./test.sh              # 纯 JVM 回归：班次/分组、份数、水印、指纹、翻页、新岁时间窗与快照编解码
+python3 tools/make_icon.py    # 重新生成矢量图标与三方案对比图（需 fonttools、Pillow）
+python3 tools/check_contrast.py   # WCAG 2.2 AA 对比度校验
 ```
 
 签名密钥默认在 `~/.local/share/zhimei-print/signing.p12`，密码在同目录 `signing-password`；
@@ -35,6 +37,20 @@
   胶囊 26；动效按 Material 3 Expressive 阻尼/刚度弹簧解析求值（空间 0.6/800、0.8/380、
   0.8/200，效果 1.0/3800、1.0/1600、1.0/800）。浅/深两套与四套主色由
   `python3 tools/check_contrast.py` 校验 WCAG 2.2 AA（正文 ≥ 7:1，主按钮 ≥ 4.5:1）。
+- **纸墨 · 岁启 6.0**：应用图标与报头印纹标来自系统宋体「印」字矢量轮廓（`tools/make_icon.py`
+  生成 adaptive icon 三层 + 纸色启动屏）；报眉双线、票签印面内圈与目次点线、浮动纸面墨台底栏、
+  完成页「讫」印；新增古金 token `gold / gold_container / on_gold_container` 与看样台墨色
+  `bench / benchInk`；岁末/新岁由 `Festival`（北京时间 12-20 至 01-10）驱动 `Backdrop`、
+  `FestivalArt` 与 `ConfettiView`，主题面板可关。详见 [6.0 设计与体验](redesign-6.0.md)。
+- **PDF 看样台与系统「文档」**：`PaperProvider` 暴露只读 `attempt/<任务>` 与
+  `paper/<月份>/<文件名>` 两条路由；`PdfSource` 为配送单生成补全编号/条码的缓存副本；
+  `DocumentOpener` 用 `content://` 临时授权优先系统文档应用（清单 `<queries>` 声明 PDF VIEW）；
+  `PdfDocumentView` 单线程 `PdfRenderer` 懒渲染 + 预取 + 1×–3× 缩放 + 细节重绘 + 惯性滑动，
+  `PdfPageCache` 进程级 LRU 与 `cache/pdfpages/` JPEG 两级缓存。
+- **扫描快照**：`PaperStore.scan()` 落盘 `files/scan-snapshot.bin`（`SnapshotCodec`：去重 UTF-16
+  字符串池 + 定长记录 + 预计算聚合）；新进程 `peek()` 用同一 `quickSig` 校验后惰性恢复，
+  首屏只解出需要的几条记录；签名不符 / 损坏自动删除并回退完整扫描；`refreshDirtyPages` 在
+  后台复核完成前只建当前页。
 - **自绘票签**：列表行（`PaperSlipView / FolderSlipView / ShiftHeaderView / PackSlipView`）
   与页签轨道都是单 View Canvas 绘制，列表滚动与绑定不创建嵌套 View、不分配临时 Spannable
   或 Drawable；大字号走 `StaticLayout` 纵向重排。详见 [5.0 设计与体验](redesign-5.0.md)。
@@ -57,6 +73,28 @@
   PDF，只做元数据核对与一次状态保存。
 - 对照 [WCAG 2.2 AA](https://www.w3.org/TR/WCAG22/) 检查色彩对比和大字重排。使用系统字号，
   尊重关闭动画的设置。
+
+## 6.0.0 性能记录
+
+真机 PLZ110（Android 17，1216×2640，476 dpi），真实目录 986 份已打印 + 68 个打印包，
+状态 393 KB、索引 571 KB；5.0.1 基线为同机同目录改造前测得。
+
+| 热路径 | 5.0.1 | 6.0.0 |
+| --- | ---: | ---: |
+| 新进程冷启动磁盘快照恢复（`peek`） | 无（完整冷扫描 40–47 ms） | **0.275–0.368 ms**（≈ 90–170×，中位 ≈ 103×） |
+| 首屏数据就绪（`onCreate` → 快照刷新列表） | 117–183 ms（等扫描） | **53–55 ms** |
+| 无变化恢复扫描（内存 `peek`） | 60–87 µs | **54–87 µs** |
+| 看样台首页渲染 1216 px | — | **45.1 ms**（下一页预取 20.7 ms） |
+| 看样台再次打开（进程级 LRU / 磁盘 JPEG） | — | **0 次渲染 / 0 次解码**；5.4–9.7 ms |
+| 详情预览（磁盘 / 内存） | 6 ms / 21 µs | **4–7 ms / 16–22 µs** |
+| 查找 986 份 | 209 µs | **210 µs** |
+| 冷启动 `am start -W` TotalTime | 118–128 ms | **89–115 ms** |
+| APK 体积 | 219,542 B | **265,231 B** |
+
+实现：`SnapshotCodec` 固定步长记录（纸单 100 B / 成员 60 B / 包 52 B）+ 字符串池偏移表一次
+批量拷贝，聚合随快照保存；恢复只读头部（文件读取约 0.1 ms + 解码约 0.12 ms + 轻量签名约
+0.07 ms），UI 首屏用到的最近 4 份与最早单按需解出；进程级 `PdfPageCache` 让看样台位图跨
+会话复用；`refreshDirtyPages` 在 `scanning` 期间只刷新当前页。
 
 ## 5.0.0 性能记录
 

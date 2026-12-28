@@ -57,12 +57,19 @@ final class PrintPack {
 
     private PrintPack(File file, long created, int pages, int copies, boolean singlePageTwo,
                       List<Item> items, boolean manifest, long pinnedUntil) {
+        this(file, created, pages, copies, singlePageTwo, items, manifest, pinnedUntil,
+                file.lastModified(), file.length());
+    }
+
+    /** 从磁盘扫描快照恢复：文件时间与大小随快照保存，不再访问磁盘。 */
+    PrintPack(File file, long created, int pages, int copies, boolean singlePageTwo,
+              List<Item> items, boolean manifest, long pinnedUntil, long mtime, long size) {
         this.file = file;
         this.name = file.getName();
         this.path = DIR_NAME + "/" + name;
-        this.created = created > 0 ? created : file.lastModified() / 1000L;
-        this.mtime = file.lastModified();
-        this.size = file.length();
+        this.created = created > 0 ? created : mtime / 1000L;
+        this.mtime = mtime;
+        this.size = size;
         this.pages = pages;
         this.copies = copies < 1 || copies > PdfMerger.MAX_COPIES ? 1 : copies;
         this.singlePageTwo = singlePageTwo;
@@ -315,6 +322,32 @@ final class PrintPack {
         /** 共享状态正被待核对任务占用，清理与重打保护用，不影响已打印事实。 */
         boolean pinned;
         long printedAt;
+
+        /** 从磁盘扫描快照恢复（{@link SnapshotCodec}）。 */
+        Item(String name, String path, String kind, String supplier, String part, int seq,
+             String board, String outbound, String direction, String summary, long created,
+             long mtime, long size, Paper paper, boolean printed, boolean stale,
+             boolean statePrinted, boolean pinned, long printedAt) {
+            this.name = name;
+            this.path = path;
+            this.kind = kind;
+            this.supplier = supplier;
+            this.part = part;
+            this.seq = seq;
+            this.board = board;
+            this.outbound = outbound;
+            this.direction = direction;
+            this.summary = summary;
+            this.created = created;
+            this.mtime = mtime;
+            this.size = size;
+            this.paper = paper;
+            this.printed = printed;
+            this.stale = stale;
+            this.statePrinted = statePrinted;
+            this.pinned = pinned;
+            this.printedAt = printedAt;
+        }
 
         Item(JSONObject entry, String name) {
             this.name = name;

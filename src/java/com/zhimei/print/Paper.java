@@ -156,6 +156,52 @@ final class Paper {
         return new Paper(this);
     }
 
+    /** 从磁盘扫描快照恢复（{@link SnapshotCodec}）：所有事实字段已知，跳过解析与时间换算。 */
+    Paper(File file, String month, String name, String kind, String supplier, String part, int seq,
+          String board, String outbound, String sourceId, String deliveryNo, String direction,
+          String summary, long created, long sortTime, long shiftStart, long mtime, long size,
+          int pageCount, String source, String receipt, long printedAt, long pinnedUntil,
+          long previousPrintedAt, boolean printed, boolean manualUnprinted,
+          boolean contentVerified, boolean updatedAfterPrint) {
+        this.file = file;
+        this.name = name;
+        this.month = month;
+        this.path = month + "/" + name;
+        this.kind = kind;
+        this.label = "delivery".equals(kind) ? "配送单"
+                : "board".equals(kind) ? "排序单" : "纸单";
+        this.supplier = supplier;
+        this.part = part;
+        this.seq = seq;
+        this.board = board;
+        this.outbound = outbound;
+        this.sourceId = sourceId;
+        this.deliveryNo = deliveryNo;
+        this.direction = direction;
+        this.summary = summary;
+        this.created = created;
+        this.sortTime = sortTime;
+        this.shiftStart = shiftStart;
+        this.mtime = mtime;
+        this.size = size;
+        this.sortGroup = kind + '\n' + supplier + '\n' + part;
+        this.pageCount = pageCount;
+        this.source = source;
+        this.receipt = receipt;
+        this.printedAt = printedAt;
+        this.pinnedUntil = pinnedUntil;
+        this.previousPrintedAt = previousPrintedAt;
+        this.printed = printed;
+        this.manualUnprinted = manualUnprinted;
+        this.contentVerified = contentVerified;
+        this.updatedAfterPrint = updatedAfterPrint;
+    }
+
+    /** 供快照编码读取已缓存的页数（-1 未读）。 */
+    int storedPageCount() {
+        return pageCount;
+    }
+
     /**
      * 扫描时构造。`meta` 是知微写的索引条目，可能为 null。
      * 索引只覆盖纸单事实，打印状态仍只来自共享状态文件。

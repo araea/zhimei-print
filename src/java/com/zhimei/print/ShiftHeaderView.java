@@ -83,6 +83,15 @@ final class ShiftHeaderView extends View {
         if (info.current) {
             fillPaint.setColor(ui.primaryContainer);
             canvas.drawRoundRect(0, top, w, h, dp(18), dp(18), fillPaint);
+            strokePaint.setStyle(Paint.Style.STROKE);
+            strokePaint.setStrokeWidth(dp(1f));
+            strokePaint.setColor(Ink.withAlpha(ui.primary, 0.10f));
+            canvas.drawRoundRect(dp(0.6f), top + dp(0.6f), w - dp(0.6f), h - dp(0.6f),
+                    dp(17.4f), dp(17.4f), strokePaint);
+        } else {
+            // 旧班次之间只留一道发丝线，安静分节
+            fillPaint.setColor(Ink.withAlpha(ui.outlineVariant, 0.65f));
+            canvas.drawRect(dp(2), h - dp(1f), w - dp(2), h, fillPaint);
         }
         // 左侧图标：圆底太阳/月亮
         float size = dp(30);

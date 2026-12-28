@@ -40,6 +40,12 @@ final class PaperStore {
     private static StateView cachedState;
     /** 最近一次完整扫描得到的快照；目录与状态文件签名一致时可直接复用。 */
     private static Snapshot cachedSnapshot;
+    /** App 私有目录（由 MainActivity 启动时注入），用来落盘扫描快照与原子替换。 */
+    private static File appFilesDir;
+    /** 当前磁盘快照对应的签名与内容摘要，签名一致时不重复写盘。 */
+    private static String diskWrittenSig;
+    private static long diskWrittenKey;
+    private static boolean diskProbed;
 
     /** 共享状态只读视图：未变化时复用解析树，避免每次扫描重新解析上百条 JSON。 */
     private static final class StateView {
@@ -140,21 +146,191 @@ final class PaperStore {
         return root.isDirectory() || root.mkdirs();
     }
 
+    /** 注入 App 私有目录；重启进程后 peek() 可先从磁盘快照恢复再后台复核。 */
+    static void attach(Context context) {
+        if (context != null && context.getApplicationContext() != null) {
+            appFilesDir = context.getApplicationContext().getFilesDir();
+        }
+    }
+
+    static File diskSnapshotFile() {
+        return appFilesDir == null ? null : new File(appFilesDir, "scan-snapshot.bin");
+    }
+
     /**
      * 快速通道：目录、月份子目录、打印包目录与状态/索引文件的元数据都没变时，
      * 直接返回上一次完整扫描的快照（不做 900+ 次文件 stat）。
+     *
+     * <p>6.0：进程刚启动、内存快照为空时，先读取私有目录里的二进制快照并用同一份
+     * 轻量签名校验；命中即返回（亚毫秒级），随后后台完整复核仍照常进行。</p>
      *
      * @return 可复用的缓存快照；签名不一致或尚无缓存时返回 null
      */
     static Snapshot peek() {
         synchronized (LOCK) {
             Snapshot cached = cachedSnapshot;
+            if (cached == null && appFilesDir != null && !diskProbed) {
+                diskProbed = true;
+                cached = restoreFromDisk();
+                if (cached != null) {
+                    cachedSnapshot = cached;
+                    diskWrittenSig = cached.sig;
+                    diskWrittenKey = cached.contentKey;
+                    return cached;
+                }
+            }
             if (cached == null || cached.sig == null) return null;
             try {
                 return cached.sig.equals(quickSig(root(), cached.subdirs)) ? cached : null;
             } catch (Exception ignored) {
                 return null;
             }
+        }
+    }
+
+    /** 从私有目录的二进制快照恢复；签名不符、文件损坏或版本不认识时返回 null 并清理。 */
+    private static Snapshot restoreFromDisk() {
+        File file = diskSnapshotFile();
+        if (file == null || !file.isFile()) return null;
+        try {
+            long length = file.length();
+            if (length <= 24 || length > 64L * 1024 * 1024) return null;
+            byte[] raw = new byte[(int) length];
+            try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+                int offset = 0;
+                while (offset < raw.length) {
+                    int read = in.read(raw, offset, raw.length - offset);
+                    if (read < 0) break;
+                    offset += read;
+                }
+                if (offset != raw.length) {
+                    //noinspection ResultOfMethodCallIgnored
+                    file.delete();
+                    return null;
+                }
+            }
+            File root = root();
+            SnapshotCodec.Lazy lazy = SnapshotCodec.decodeLazy(raw, root);
+            if (lazy == null || lazy.sig == null) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+                return null;
+            }
+            String sig = quickSig(root, lazy.subdirs);
+            if (!sig.equals(lazy.sig)) {
+                // 目录或状态文件已变化：磁盘快照过期，删除并走完整扫描。
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+                return null;
+            }
+            List<Paper> unprinted = lazy.unprintedList();
+            List<Paper> printed = lazy.printedList();
+            List<PrintPack> packs = lazy.packList();
+            Paper earliest = lazy.earliestUnprinted >= 0
+                    ? lazy.paperAt(lazy.earliestUnprinted) : null;
+            List<Paper> recent = new ArrayList<>(4);
+            for (int ref : lazy.recentPrinted) {
+                if (ref >= 0) recent.add(lazy.paperAt(ref));
+            }
+            PrintPack covering = lazy.coveringPack >= 0 ? lazy.packAt(lazy.coveringPack) : null;
+            long now = System.currentTimeMillis();
+            long currentShift = ShiftCalendar.currentShiftStart(now);
+            int shiftCount = lazy.printedShiftCount;
+            if (currentShift != lazy.printedShiftStart) {
+                // 跨过了 07:00 / 19:00 班次线：按当前班次重算本班已打印数。
+                shiftCount = 0;
+                long shiftEnd = ShiftCalendar.shiftEnd(currentShift);
+                for (Paper paper : printed) {
+                    long when = paper.printedAt > 0 ? paper.printedAt : paper.mtime;
+                    if (when >= currentShift && when < shiftEnd) shiftCount++;
+                }
+            }
+            return new Snapshot(unprinted, printed, packs, lazy.sig, lazy.subdirs,
+                    lazy.reconciled, lazy.indexError, lazy.indexUpdatedAt, lazy.indexCount,
+                    lazy.indexPackCount, lazy.keepDays, lazy.unprintedBoards,
+                    lazy.unprintedDeliveries, lazy.unprintedOther, earliest, shiftCount,
+                    currentShift, lazy.latestPrintedAt, recent, lazy.eligiblePrintedCount,
+                    lazy.eligiblePrintedBytes, lazy.printedBytes, lazy.packCount,
+                    lazy.pendingPacks, lazy.pendingPackItems, lazy.remainingPackItems,
+                    covering, lazy.contentKey);
+        } catch (Throwable ignored) {
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+            return null;
+        }
+    }
+
+    /** 本次扫描结果落盘，供下次进程冷启动秒开；签名与内容未变时不重复写。 */
+    private static void writeDiskSnapshot(Snapshot snapshot) {
+        if (appFilesDir == null || snapshot == null || snapshot.sig == null) return;
+        if (snapshot.sig.equals(diskWrittenSig) && snapshot.contentKey == diskWrittenKey) return;
+        File target = diskSnapshotFile();
+        if (target == null) return;
+        try {
+            SnapshotCodec.Data data = new SnapshotCodec.Data();
+            data.sig = snapshot.sig;
+            data.subdirs = snapshot.subdirs;
+            data.indexError = snapshot.indexError;
+            data.indexUpdatedAt = snapshot.indexUpdatedAt;
+            data.indexCount = snapshot.indexCount;
+            data.indexPackCount = snapshot.indexPackCount;
+            data.keepDays = snapshot.keepDaysKnown ? snapshot.keepDays : -1;
+            data.contentKey = snapshot.contentKey;
+            data.reconciled = snapshot.reconciled;
+            data.unprintedBoards = snapshot.unprintedBoards;
+            data.unprintedDeliveries = snapshot.unprintedDeliveries;
+            data.unprintedOther = snapshot.unprintedOther;
+            data.printedShiftCount = snapshot.printedShiftCount;
+            data.printedShiftStart = snapshot.shiftStartUsed;
+            data.latestPrintedAt = snapshot.latestPrintedAt;
+            data.eligiblePrintedCount = snapshot.eligiblePrintedCount;
+            data.eligiblePrintedBytes = snapshot.eligiblePrintedBytes;
+            data.printedBytes = snapshot.printedBytes;
+            data.pendingPacks = snapshot.pendingPacks;
+            data.pendingPackItems = snapshot.pendingPackItems;
+            data.remainingPackItems = snapshot.remainingPackItems;
+            data.unprinted.addAll(snapshot.unprinted);
+            data.printed.addAll(snapshot.printed);
+            data.packs.addAll(snapshot.packs);
+            HashMap<Paper, Integer> paperIndex = new HashMap<>();
+            int allIndex = 0;
+            for (Paper paper : snapshot.unprinted) paperIndex.put(paper, allIndex++);
+            for (Paper paper : snapshot.printed) paperIndex.put(paper, allIndex++);
+            Integer earliest = snapshot.earliestUnprinted == null ? null
+                    : paperIndex.get(snapshot.earliestUnprinted);
+            data.earliestUnprinted = earliest == null ? -1 : earliest;
+            int[] recent = {-1, -1, -1, -1};
+            for (int i = 0; i < 4 && i < snapshot.recentPrinted.size(); i++) {
+                Integer ref = paperIndex.get(snapshot.recentPrinted.get(i));
+                if (ref != null) recent[i] = ref;
+            }
+            data.recentPrinted = recent;
+            data.coveringPack = -1;
+            if (snapshot.coveringPack != null) {
+                for (int i = 0; i < snapshot.packs.size(); i++) {
+                    if (snapshot.packs.get(i) == snapshot.coveringPack) {
+                        data.coveringPack = i;
+                        break;
+                    }
+                }
+            }
+            byte[] raw = SnapshotCodec.encode(data);
+            File dir = target.getParentFile();
+            if (dir != null && !dir.isDirectory() && !dir.mkdirs()) return;
+            File tmp = new File(dir, target.getName() + "." + android.os.Process.myPid()
+                    + ".tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(raw);
+            }
+            if (!tmp.renameTo(target)) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+                return;
+            }
+            diskWrittenSig = snapshot.sig;
+            diskWrittenKey = snapshot.contentKey;
+        } catch (Throwable ignored) {
+            // 快照只是加速缓存：写失败时下次照常完整扫描。
         }
     }
 
@@ -312,6 +488,7 @@ final class PaperStore {
             }
             Snapshot snapshot = new Snapshot(unprinted, printed, packs, index, sig, subdirs, now);
             cachedSnapshot = snapshot;
+            writeDiskSnapshot(snapshot);
             return snapshot;
         }
     }
@@ -1069,9 +1246,18 @@ final class PaperStore {
         final PrintPack coveringPack;
         /** 界面相关内容摘要：两次扫描内容相同则无需刷新列表。 */
         final long contentKey;
+        /** 计算本班已打印数时使用的班次开始时间，供磁盘快照判断是否可沿用。 */
+        final long shiftStartUsed;
 
         Snapshot(List<Paper> unprinted, List<Paper> printed, List<PrintPack> packs,
                  PaperIndex index, String sig, String[] subdirs, long now) {
+            this(unprinted, printed, packs, index.error, index.updatedAt, index.size(),
+                    index.packCount(), index.keepDays, sig, subdirs, now);
+        }
+
+        Snapshot(List<Paper> unprinted, List<Paper> printed, List<PrintPack> packs,
+                 String indexError, long indexUpdatedAt, int indexCount, int indexPackCount,
+                 int keepDaysRaw, String sig, String[] subdirs, long now) {
             this.unprinted = unprinted;
             this.printed = printed;
             this.packs = packs;
@@ -1082,12 +1268,12 @@ final class PaperStore {
                 if (paper.contentVerified) reconciledCount++;
             }
             this.reconciled = reconciledCount;
-            this.indexError = index.error;
-            this.indexUpdatedAt = index.updatedAt;
-            this.indexCount = index.size();
-            this.indexPackCount = index.packCount();
-            this.keepDays = index.keepDays >= 0 ? index.keepDays : 0;
-            this.keepDaysKnown = index.keepDays >= 0;
+            this.indexError = indexError;
+            this.indexUpdatedAt = indexUpdatedAt;
+            this.indexCount = indexCount;
+            this.indexPackCount = indexPackCount;
+            this.keepDays = keepDaysRaw >= 0 ? keepDaysRaw : 0;
+            this.keepDaysKnown = keepDaysRaw >= 0;
 
             long key = 0xcbf29ce484222325L;
             int boards = 0;
@@ -1107,6 +1293,7 @@ final class PaperStore {
             this.earliestUnprinted = earliest;
 
             long shiftStart = ShiftCalendar.currentShiftStart(now);
+            this.shiftStartUsed = shiftStart;
             long shiftEnd = ShiftCalendar.shiftEnd(shiftStart);
             int shiftCount = 0;
             long latest = 0;
@@ -1179,12 +1366,53 @@ final class PaperStore {
             this.pendingPackItems = pendingItems;
             this.remainingPackItems = remaining;
             this.coveringPack = findCovering(unprinted, packs);
-            key = mix(key, (long) (index.error == null ? 0 : index.error.hashCode()));
-            key = mix(key, index.updatedAt);
-            key = mix(key, index.keepDays);
-            key = mix(key, index.size());
-            key = mix(key, index.packCount());
+            key = mix(key, (long) (indexError == null ? 0 : indexError.hashCode()));
+            key = mix(key, indexUpdatedAt);
+            key = mix(key, keepDaysRaw);
+            key = mix(key, indexCount);
+            key = mix(key, indexPackCount);
             this.contentKey = key;
+        }
+
+        /** 从磁盘快照恢复：所有聚合都随快照保存，不再遍历 900+ 记录。 */
+        Snapshot(List<Paper> unprinted, List<Paper> printed, List<PrintPack> packs,
+                 String sig, String[] subdirs, int reconciled, String indexError,
+                 long indexUpdatedAt, int indexCount, int indexPackCount, int keepDaysRaw,
+                 int unprintedBoards, int unprintedDeliveries, int unprintedOther,
+                 Paper earliestUnprinted, int printedShiftCount, long shiftStartUsed,
+                 long latestPrintedAt, List<Paper> recentPrinted, int eligiblePrintedCount,
+                 long eligiblePrintedBytes, long printedBytes, int totalPacks, int pendingPacks,
+                 int pendingPackItems, int remainingPackItems, PrintPack coveringPack,
+                 long contentKey) {
+            this.unprinted = unprinted;
+            this.printed = printed;
+            this.packs = packs;
+            this.sig = sig;
+            this.subdirs = subdirs;
+            this.reconciled = reconciled;
+            this.indexError = indexError;
+            this.indexUpdatedAt = indexUpdatedAt;
+            this.indexCount = indexCount;
+            this.indexPackCount = indexPackCount;
+            this.keepDays = keepDaysRaw >= 0 ? keepDaysRaw : 0;
+            this.keepDaysKnown = keepDaysRaw >= 0;
+            this.unprintedBoards = unprintedBoards;
+            this.unprintedDeliveries = unprintedDeliveries;
+            this.unprintedOther = unprintedOther;
+            this.earliestUnprinted = earliestUnprinted;
+            this.printedShiftCount = printedShiftCount;
+            this.shiftStartUsed = shiftStartUsed;
+            this.latestPrintedAt = latestPrintedAt;
+            this.recentPrinted = recentPrinted;
+            this.eligiblePrintedCount = eligiblePrintedCount;
+            this.eligiblePrintedBytes = eligiblePrintedBytes;
+            this.printedBytes = printedBytes;
+            this.totalPacks = totalPacks;
+            this.pendingPacks = pendingPacks;
+            this.pendingPackItems = pendingPackItems;
+            this.remainingPackItems = remainingPackItems;
+            this.coveringPack = coveringPack;
+            this.contentKey = contentKey;
         }
 
         private static long mix(long hash, long value) {
