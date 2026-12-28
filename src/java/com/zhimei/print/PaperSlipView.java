@@ -42,9 +42,7 @@ final class PaperSlipView extends View {
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private final Paint.FontMetrics fm = new Paint.FontMetrics();
-    private final Path shape = new Path();
-    private final RectF rect = new RectF();
-    private final float[] radii = new float[8];
+    private final Path glyphPath = new Path();
 
     private final float stampSize;
     private final float stampRadius;
@@ -224,7 +222,6 @@ final class PaperSlipView extends View {
         } else {
             title = item.title();
         }
-        if (updatedRow) title = title;
         titleText = title;
 
         // 左侧序印：排序单显示第几序，配送单显示「配」，认不出时显示类别首字。
@@ -279,7 +276,12 @@ final class PaperSlipView extends View {
 
         description = item.spoken();
 
+        // 行高由内容决定（单号、摘要有无）：ListView 复用的行只在 isLayoutRequested()
+        // 时重新测量，必须请求一次布局，否则会沿用上一条纸单的旧高度而让文字顶出卡片。
+        stackWidth = -1;
         applyNormalStampStyle();
+        requestLayout();
+        invalidate();
     }
 
     /** 未选中或非多选时左侧显示第几序的「序」印；选中后才会换成打印/勾选序号。 */
@@ -321,6 +323,7 @@ final class PaperSlipView extends View {
         stampMain = "12";
         stampSub = "序";
         applyBackground();
+        stackWidth = -1;
         requestLayoutInvalidate();
     }
 
@@ -369,7 +372,7 @@ final class PaperSlipView extends View {
             fill = 0; // surfaceLow
         }
         return fill * 1000 + stroke * 100 + (nested ? 50 : 0) + (first ? 10 : 0)
-                + (last ? 5 : 0) + (checkMode ? 2 : 0);
+                + (last ? 5 : 0) + (checkMode ? 2 : 0) + (selectable ? 1 : 0);
     }
 
     private void applyBackground() {
@@ -390,24 +393,6 @@ final class PaperSlipView extends View {
         setBackground(new RippleDrawable(ColorStateList.valueOf(
                 Ink.withAlpha(selectedFill ? ui.onPrimaryContainer : ui.onSurface, 0.12f)),
                 shapeDrawable, shapeDrawable));
-    }
-
-    private void rebuildPath(int width, int height) {
-        float left = nested ? dp(12) : 0f;
-        float top = 0f;
-        float right = width;
-        float bottom = height;
-        float tl = nested ? (first ? nestedEdge : nestedMid) : (first ? cardEdge : cardMid);
-        float bl = nested ? (first ? nestedEdge : nestedMid) : (first ? cardEdge : cardMid);
-        float tr = nested ? (last ? nestedEdge : nestedMid) : (last ? cardEdge : cardMid);
-        float br = nested ? (last ? nestedEdge : nestedMid) : (last ? cardEdge : cardMid);
-        radii[0] = tl; radii[1] = tl;
-        radii[2] = tr; radii[3] = tr;
-        radii[4] = br; radii[5] = br;
-        radii[6] = bl; radii[7] = bl;
-        rect.set(left, top, right, bottom);
-        shape.reset();
-        shape.addRoundRect(rect, radii, Path.Direction.CW);
     }
 
     // ------------------------------------------------------------------ 测量
@@ -461,8 +446,8 @@ final class PaperSlipView extends View {
         int content = Math.max(1, width - inset - ui.dp(30));
         int stampBlock = Math.round(stampSize) + ui.dp(11);
         int titleW = Math.max(1, content - stampBlock - (hasMore ? Math.round(moreWidth) : 0));
-        stackTitle = buildLayout(titleText, relaxed ? 17.5f : 16.5f, Ink.SANS_BOLD, ui.onSurface,
-                titleW, 3, 1.08f);
+        stackTitle = buildLayout(titleText, relaxed ? 17.5f : compact ? 15.5f : 16.5f,
+                Ink.SANS_BOLD, ui.onSurface, titleW, 3, 1.08f);
         String codes = joinCodes();
         stackCodes = codes.isEmpty() ? null
                 : buildLayout(codes, 12.5f, Ink.MONO, ui.onSurfaceVariant, content, 2, 1.1f);
@@ -505,7 +490,6 @@ final class PaperSlipView extends View {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        rebuildPath(w, h);
         float top = (h - moreWidth) / 2f;
         moreRect.set(w - moreWidth - dp(2), top, w - dp(2), top + moreWidth);
         if (stacked) ensureStack(w);
@@ -524,7 +508,6 @@ final class PaperSlipView extends View {
         int w = getWidth();
         int h = getHeight();
         if (w <= 0 || h <= 0) return;
-        if (shape.isEmpty()) rebuildPath(w, h);
         if (stacked) {
             drawStacked(canvas, w, h);
         } else {
@@ -551,10 +534,9 @@ final class PaperSlipView extends View {
         // 第一行：标题 + 徽标 + 时间
         textPaint.setTypeface(Ink.SANS_BOLD);
         textPaint.setTextSize(titleSize());
-        Paint.FontMetrics titleFm = new Paint.FontMetrics();
-        textPaint.getFontMetrics(titleFm);
-        float baseline1 = top - titleFm.ascent;
-        float titleCenter = baseline1 + (titleFm.ascent + titleFm.descent) / 2f;
+        textPaint.getFontMetrics(fm);
+        float baseline1 = top - fm.ascent;
+        float titleCenter = baseline1 + (fm.ascent + fm.descent) / 2f;
         float timeW = 0f;
         if (!timeText.isEmpty()) {
             textPaint.setTypeface(Ink.SANS_MEDIUM);
@@ -693,11 +675,11 @@ final class PaperSlipView extends View {
         strokePaint.setStrokeJoin(Paint.Join.ROUND);
         strokePaint.setColor(color);
         float u = box * 0.20f;
-        Path p = new Path();
-        p.moveTo(cx - u, cy + dp(0.5f));
-        p.lineTo(cx - u * 0.25f, cy + u * 0.75f);
-        p.lineTo(cx + u, cy - u * 0.65f);
-        canvas.drawPath(p, strokePaint);
+        glyphPath.reset();
+        glyphPath.moveTo(cx - u, cy + dp(0.5f));
+        glyphPath.lineTo(cx - u * 0.25f, cy + u * 0.75f);
+        glyphPath.lineTo(cx + u, cy - u * 0.65f);
+        canvas.drawPath(glyphPath, strokePaint);
         strokePaint.setStrokeCap(Paint.Cap.BUTT);
         strokePaint.setStrokeJoin(Paint.Join.MITER);
     }
